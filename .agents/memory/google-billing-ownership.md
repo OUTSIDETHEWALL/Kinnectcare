@@ -51,3 +51,17 @@ disrupting existing Stripe customers or exposing checkout to other accounts.
 **How to apply:** Keep approval on the backend's advertised checkout and purchase
 identity response. Do not use purchase allowlists to revoke existing verified
 production access, and obtain a separate review before any public expansion.
+
+Reaching a Google grant's recorded expiration is a verification boundary, not
+proof that a renewal failed. Recheck authoritatively before an async billing
+decision reports Free; event-driven and scheduled reconciliation are complements,
+not substitutes for that boundary.
+
+**Why:** The owner observed an actual paid-to-Free gap while RevenueCat already
+recognized a renewed subscription. Monthly/annual periods have the same boundary
+even though license-test renewals make the problem more obvious.
+
+**How to apply:** Preserve purchaser/family fencing and coalesce concurrent
+checks. Provider unavailability is not a verified negative result. Do not add
+automatic outage grace or extend a paid period without explicit approval, and
+never put provider verification in authentication, SOS or tracking paths.
