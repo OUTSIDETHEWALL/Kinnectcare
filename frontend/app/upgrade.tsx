@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator,
+  View, Text, Image, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator,
   Alert, Linking, Platform,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
@@ -162,7 +162,13 @@ export default function UpgradeScreen() {
         ) : (
           <>
             <View style={styles.heroCard}>
-              <Text style={styles.heroEmoji}>{isPaid ? '⭐' : '🚀'}</Text>
+              <Image
+                source={require('../assets/images/kinnship-logo-dark.png')}
+                style={styles.heroLogo}
+                resizeMode="contain"
+                accessible
+                accessibilityLabel="Kinnship shield and checkmark logo"
+              />
               <Text style={styles.heroTitle}>
                 {isPaid ? 'Kinnship Family Plan' : 'Upgrade to Family Plan'}
               </Text>
@@ -196,9 +202,11 @@ export default function UpgradeScreen() {
 
                 {googleCheckout ? (
                   <>
-                    <Text style={styles.footer}>
-                      {!google.enabled ? 'Google Play subscriptions are not available in this version yet.' : google.error}
-                    </Text>
+                    {(!google.enabled || google.error) ? (
+                      <Text style={styles.footer}>
+                        {!google.enabled ? 'Google Play subscriptions are not available in this version yet.' : google.error}
+                      </Text>
+                    ) : null}
                     {(['year', 'month'] as const).map(interval => (
                       <PlanOption
                         key={interval}
@@ -374,7 +382,7 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: Colors.border,
     boxShadow: '0px 6px 18px rgba(27,94,53,0.10)' as any,
   },
-  heroEmoji: { fontSize: 40, marginBottom: 6 },
+  heroLogo: { width: 56, height: 56, marginBottom: 6 },
   heroTitle: { fontSize: 22, fontWeight: '900', color: Colors.textPrimary, textAlign: 'center' },
   heroSub: { fontSize: 14, color: Colors.textSecondary, textAlign: 'center', marginTop: 6, lineHeight: 20 },
   periodLine: { marginTop: 8, fontSize: 13, color: Colors.textTertiary, fontWeight: '600' },
