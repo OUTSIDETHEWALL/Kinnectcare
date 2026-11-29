@@ -22,13 +22,14 @@ Public surface:
 from __future__ import annotations
 
 import logging
+import asyncio
 import math
 import os
 from datetime import datetime, timezone
 from typing import Optional
 
 import stripe
-from google_billing import google_access
+from google_billing import google_access, refresh_for_access
 import google_billing
 from fastapi import HTTPException
 
@@ -177,9 +178,21 @@ async def group_is_paid(db, family_group_id: Optional[str]) -> bool:
         ]},
         {"_id": 0, "id": 1, "family_group_id": 1, "subscription": 1, "google_subscription": 1},
     )
-    async for d in cursor:
+    candidates = [d async for d in cursor]
+    # A valid Stripe or Google grant avoids all provider waits for this family.
+    for d in candidates:
         if plan_for_user(d) == "family_plan":
             return True
+    # Concurrent owners share the same bounded wall-clock budget. A provider
+    # error for one owner must not hide another owner's confirmed paid grant.
+    refreshed = await asyncio.gather(
+        *(refresh_for_access(db, d) for d in candidates), return_exceptions=True,
+    )
+    if any(isinstance(d, dict) and plan_for_user(d) == "family_plan" for d in refreshed):
+        return True
+    for result in refreshed:
+        if isinstance(result, BaseException):
+            raise result
     return False
 
 
@@ -191,6 +204,8 @@ async def get_member_limit_for_group(
         return math.inf
     fgid = user_doc.get("family_group_id")
     if fgid and await group_is_paid(db, fgid):
+        return math.inf
+    if not fgid and is_paid(await refresh_for_access(db, user_doc)):
         return math.inf
     return free_limit
 
@@ -404,6 +419,20 @@ async def resume_subscription(db, user_doc: dict, provider=None) -> dict:
 
 
 async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_DEFAULT, include_portal_url: bool = False) -> dict:
+    # Resolve a formerly paid Google user's expired mirror BEFORE constructing
+    # the response. This does not run in authentication or SOS handlers.
+    if not is_paid(user_doc):
+        fgid = user_doc.get("family_group_id")
+        if fgid and await group_is_paid(db, fgid):
+            # The family may already have a valid independent Stripe grant.
+            # Do not require Google to respond in that case. If this call
+            # refreshed the Google purchaser, use its persisted new period.
+            fresh = await db.users.find_one({"id": user_doc["id"], "family_group_id": fgid})
+            if not fresh:
+                raise HTTPException(409, "Account changed during verification; retry")
+            user_doc = fresh
+        else:
+            user_doc = await refresh_for_access(db, user_doc)
     sub = user_doc.get("subscription") or {}
     plan = plan_for_user(user_doc)
 
