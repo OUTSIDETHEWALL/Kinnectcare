@@ -2477,11 +2477,12 @@ async def list_members(current=Depends(get_current_user), request: Request = Non
 @api_router.post("/members", response_model=FamilyMember)
 async def create_member(data: FamilyMemberCreate, current=Depends(get_current_user)):
     await require_family_owner(current)
-    # Enforce family-group-aware member limit (group is paid if ANY user is paid).
-    limit = await billing.get_member_limit_for_group(db, current)
-    if limit != float("inf"):
-        existing = await db.members.count_documents({"family_group_id": current["family_group_id"]})
-        if existing >= int(limit):
+    existing = await db.members.count_documents({"family_group_id": current["family_group_id"]})
+    # Baseline membership does not depend on a billing provider. Only an
+    # addition exceeding the Free allowance requires verified paid capacity.
+    if existing >= billing.FREE_LIMIT_DEFAULT:
+        limit = await billing.get_member_limit_for_group(db, current)
+        if limit != float("inf") and existing >= int(limit):
             raise HTTPException(
                 status_code=402,
                 detail={

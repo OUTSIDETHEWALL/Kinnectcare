@@ -24,12 +24,17 @@ Changes:
   access short-circuits the provider. Sync helpers remain pure projections;
   no server endpoints call them directly. Stripe management and webhook
   behavior are unchanged.
+* `backend/server.py`: adding a member within the existing Free allowance
+  bypasses paid verification. Above that allowance, verified paid capacity is
+  still required; unknown verification returns 503, not a false paywall.
 * `backend/tests/test_google_billing_renewal_continuity.py`: targeted acceptance
   using synthetic RevenueCat and disposable loopback MongoDB, including actual
   billing-status and SOS handlers with delivery mocked.
 
-No SOS, location, medication, check-in, onboarding, family membership, mobile
-billing, or Stripe subscription mutation code was changed.
+No SOS, location, medication, check-in, authentication, mobile billing, or
+Stripe subscription mutation code was changed. The sole membership-path change
+preserves baseline member creation during a billing outage; existing ownership
+checks and the fenced member write are unchanged.
 
 ## Access and provider-outage policy
 
@@ -44,12 +49,21 @@ recheck, not an automatic extension or a client-asserted renewal.
   existing two-minute abandoned-lease expiry is retained; they return unavailable
   rather than claiming Free if that lease cannot resolve within the request budget.
 * An authoritative negative result is cached for 15 seconds. A check made
-  before expiry cannot suppress the first check after expiry.
+  before expiry cannot suppress the first check after expiry, including a
+  multi-request snapshot that starts before expiry and finishes afterward.
+  `checked_at` records snapshot-start observation time, not completion time.
+* Boundary lease acquisition atomically compares the observed mirror and failure
+  cooldown. A competing process publishing or failing between the read and lease
+  acquisition forces a reread rather than another provider call.
 * Failed verification preserves the mirror and stores a 15-second retry
   cooldown. An expired grant with unknown provider state yields HTTP 503,
   not an authoritative Free response and not paid access.
 * A verified expired/refunded/revoked subscription does not grant access.
 * SOS/authentication/location paths never await billing verification.
+* Existing-member reads, updates and normal family access remain independent.
+  Adding a member below the Free cap is also independent. Adding beyond that
+  cap is intentionally billing-dependent and may return 503 on an unknown
+  expired grant. No member is removed or existing safety access disabled.
 
 **No outage grace or automatic access extension was introduced.** This is the
 safe default pending an explicit product decision. Event delivery and provider
@@ -100,6 +114,10 @@ them. Every event-driven grant/revocation comes from a fresh RevenueCat REST
 snapshot, never event ordering or a webhook's claimed entitlement. Duplicate IDs
 are ignored, and a batch of events for one purchaser shares one reconciliation.
 Failed processing is retried after 30 seconds without overwriting a grant.
+Due events are ordered by oldest next-attempt time, then ID, so 25 unknown or
+failing identities cannot permanently starve later due events. Retries persist
+until resolved but are bounded to the existing 25-event batch and cycle delay;
+there is no recursive/immediate retry or automatic subscription mutation.
 The same periodic worker remains a fallback if events are missing.
 
 ## Required external configuration — do not perform without authorization
@@ -122,6 +140,24 @@ The same periodic worker remains a fallback if events are missing.
 
 No new environment variable is needed for expiration-aware access checks or
 worker scheduling. No worker process/service is added.
+The existing variable set is:
+
+* Controls: `GOOGLE_BILLING_ENABLED`, `GOOGLE_BILLING_PURCHASES_ENABLED`,
+  `GOOGLE_BILLING_RECONCILIATION_ENABLED`, `GOOGLE_BILLING_ENVIRONMENT`,
+  `GOOGLE_BILLING_EMERGENCY_ACCESS_DISABLED`,
+  `GOOGLE_BILLING_ORIGINAL_OWNER_CONFIRMED`.
+* Scope: `GOOGLE_BILLING_TEST_USER_IDS`, `GOOGLE_BILLING_TEST_FAMILY_IDS`.
+* Catalog/API: `REVENUECAT_PROJECT_ID`, `REVENUECAT_GOOGLE_APP_ID`,
+  `REVENUECAT_ENTITLEMENT_ID`, `REVENUECAT_SECRET_API_KEY`,
+  `GOOGLE_MONTHLY_PRODUCT=kinnship_monthly:monthly`,
+  `GOOGLE_ANNUAL_PRODUCT=kinnship_annual:annual`.
+* Webhook, only when separately activated: `REVENUECAT_WEBHOOK_AUTH`,
+  `REVENUECAT_WEBHOOK_SIGNING_SECRET`.
+
+Preserve the currently authorized purchases-enabled switch state and exact two
+allowlists. Neither switching to production-store purchases nor widening those
+allowlists is part of this rollout. Keep all existing MongoDB, auth, Stripe and
+other service variables unchanged; do not print their values during comparison.
 
 ### Needed to operate the event-driven protection
 
@@ -185,11 +221,24 @@ RevenueCat delegates purchase completion to its SDK, but this is not explicit
 Google acknowledgement evidence. The available RevenueCat subscription record
 does not expose `acknowledgementState`.
 
+The actual mobile path configures `Purchases` with the public Google SDK key and
+backend-bound original App User ID; it does not select observer/my-app completion.
+It awaits `purchasePackage()` then backend REST reconciliation. RevenueCat's
+documented default completes purchases. This is a correct configuration path,
+not proof that Google acknowledged a particular transaction.
+The installed build's successful prior purchase is useful live evidence but does
+not replace the explicit Google state.
+
 The workspace `PLAY_SERVICE_ACCOUNT_JSON` exists but could not be parsed as a
 service-account JSON object (including checks for JSON-string/base64 wrapping).
 No credential was displayed, edited or replaced; no Google acknowledgement
 request was sent. This does not establish any problem with the separate service
 credentials already configured inside RevenueCat.
+`PLAY_SERVICE_ACCOUNT_JSON` is not referenced by the production billing backend
+or this mobile purchase path; replacing it is not required to deploy this fix.
+It is only a blocker for this workspace's independent Google API audit. RevenueCat
+still requires its own functioning Play service credentials, whose current
+dashboard permissions were not independently changed or reverified here.
 
 Precise read-only procedure with a valid authorized service account:
 
@@ -216,6 +265,8 @@ availability. No new purchase or credential request is authorized by this PR.
 Google reference:
 <https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptionsv2>
 and <https://developers.google.com/android-publisher/api-ref/rest/v3/orders>.
+SDK completion reference:
+<https://www.revenuecat.com/docs/migrating-to-revenuecat/sdk-or-not/finishing-transactions>.
 
 ## Controlled deployment and rollback (approval required)
 
@@ -224,11 +275,21 @@ and <https://developers.google.com/android-publisher/api-ref/rest/v3/orders>.
    still current. The last verified artifact during this work was
    `c17a490d-d28c-4949-b44e-884c067d1251`,
    source `e1d1b431b6feac4848d4ab0973def2907e491487`.
+   Confirm through read-only Railway inspection at release time that its status
+   is healthy and it remains a usable rollback artifact. This preparation is
+   not a fresh claim about the currently serving deployment.
 2. Confirm production database and Google/Stripe configuration unchanged.
 3. After owner merge/approval, authorize the exact new backend SHA separately.
    Use the established official one-off exact-SHA deployment method, root
    `backend`; verify Railway receipt `meta.commitHash` equals that SHA. Do not
    edit persistent source pins or enable automatic deployments.
+   The owner merges PR #218 into `main` manually. Fetch the resulting main SHA;
+   compare its complete `backend/` tree with the final reviewed PR head (including
+   this review's corrections), plus inspect any concurrent main changes. A GitHub
+   merge or squash SHA may differ from the reviewed head: do not silently
+   substitute it. Report the final full main SHA and obtain release authorization
+   for that SHA before calling `serviceInstanceDeployV2`. Preserve service,
+   environment, root and variable settings and verify receipt `meta.commitHash`.
 4. Verify startup, HTTP 200 health and worker/index initialization.
 5. Read-only verification: Stripe subscription/family intact, expired isolated
    tester remains Free, no new entitlement/identity transfer, worker advancing.
@@ -245,6 +306,71 @@ If webhook delivery had been activated, coordinate an explicitly authorized
 disable before restoring a backend unable to process that configuration safely;
 preserve its inbox and all purchase-owner records.
 
+### REST-only interim deployment
+
+This backend can be deployed safely with RevenueCat webhook delivery Disabled
+and the signing secret unset. Keep existing reconciliation enabled: the worker
+runs every 30 seconds, schedules normal checks five minutes apart (one minute
+for verified provider grace) and nearer actual expiry. Billing-dependent access
+requests recheck expired previously verified purchasers immediately, regardless
+of webhook delivery. This corrects the observed local-cache renewal gap without
+requiring webhook activation in the same release.
+
+RevenueCat itself must still observe Google Play state. RTDN lag or a provider
+outage is not solved by on-demand reads. Do not claim live continuity acceptance
+until the separately authorized renewal test passes.
+
+## Controlled live acceptance — prepare only
+
+Prerequisites: approved exact backend deployed/healthy; existing isolated user AND
+family still allowlisted in sandbox; test family Free; Stripe control family's
+provider/access fingerprint unchanged; installed Build 83 compatible; Google
+license-test account and "Test card, always approves" independently confirmed.
+Inform testers; do not initiate any transaction without a separate authorization
+covering purchase, observation of accelerated renewal, cancellation and expiry.
+Keep webhook disabled if testing the explicitly approved REST-only stage; record
+that condition rather than assuming delivery.
+
+1. Record a UTC baseline: API `/billing/status` decision and request time; tester
+   `google_billing_id`, family association and existing subscription history;
+   RevenueCat subscription count, linked entitlement and expiry; Stripe control
+   family access and subscription status. Keep identifiers redacted in reports.
+2. The owner manually purchases only the $11.99 monthly license-test product.
+   Confirm the no-charge test checkout before accepting. Record the Google order
+   time/ID securely; no real payment method or second purchase is part of this test.
+3. Correlate SDK completion and authenticated REST reconciliation with the exact
+   purchaser/family, product `kinnship_monthly:monthly`, sandbox environment,
+   original owner, `kinnship_pro`, access, period end and cancellation state.
+   Confirm one subscription chain and the expected immutable ownership records.
+4. If authorized read credentials are available, obtain Google's explicit
+   acknowledgement state using the read-only steps above, soon after purchase.
+   Otherwise retain NOT VERIFIED; never acknowledge to make the check pass.
+5. Observe at least one accelerated renewal. Do not hardcode its timing: record
+   the actual Google/RevenueCat old and renewed expiration. During a short window
+   around the old boundary, request authenticated billing status every five
+   seconds (one tester, one observer); capture request start/end, HTTP status and
+   paid/Free decision. The worker remains enabled; no second purchase is needed.
+6. Correlate each result with `google_subscription.checked_at` (observation start),
+   `access_until`, `current_period_end`, status, product and subscription ID;
+   `google_billing_next_check`, retry-after and active lease; sanitized verification
+   completion/deferred logs; provider subscription/active entitlement state and
+   any inbox event receive/done/attempt timestamps. Read records only.
+   PASS: when authoritative REST exposes a renewed grant, the boundary decision
+   returns paid with the new stored expiry, never 200 Free based only on the old
+   mirror. A 503 is not Free and does not extend access, but must be investigated
+   and is not full uninterrupted live-acceptance success.
+7. Under that separate transaction authorization, the owner cancels renewal in
+   Google Play. Verify cancellation preserves already paid time; observe final
+   authoritative expiration and return to Free. Do not delete purchase history,
+   manually grant/revoke, refund, or reassign purchaser/family.
+8. Re-read the Stripe control family's unchanged provider/subscription/access;
+   verify no duplicate Google grant or ownership transfer. Stop on any mismatch.
+   Conclude separately on acknowledgement, renewal continuity, cancellation and
+   expiry. Restore the phone's normal account only after the evidence is reviewed.
+
+This does not authorize an audible SOS test. Locked-screen SOS audio remains a
+separate public-launch requirement and cannot pass from a recently opened-app test.
+
 ## Validation and release gates
 
 Run only the four focused billing/SOS test files identified in this PR.
@@ -252,8 +378,8 @@ Tests prohibit non-loopback socket connections before collection, mock billing
 providers, and opt in to disposable local MongoDB. No live purchase or push
 delivery is performed.
 
-Final focused run: **128 passed, 0 failed, 0 skipped**, with zero external socket
-connection attempts. The 43 warnings are existing FastAPI lifecycle, multipart,
+Final requested review run: **146 passed, 0 failed, 0 errors, 0 skipped**, with
+zero external socket connection attempts. The 43 warnings are existing FastAPI lifecycle, multipart,
 crypt and event-loop deprecation warnings. Files:
 
 * `backend/tests/test_google_billing.py`
@@ -268,6 +394,16 @@ corrected to compare persisted BSON records and isolate that unrelated poll;
 production safeguards and acceptance assertions were not weakened. The
 intermediate run passed all 124 then-present tests. Four additional endpoint,
 isolation, malformed-provider and cancellation tests passed in the final run.
+That initial implementation result was 128 passing tests. The subsequent final
+review added 18 cases and corrected the findings below.
+
+The review's first full run passed 143 cases. Collecting the three additional
+capacity cases alone exposed three setup errors: the new routes import preceded
+the fixture's backend path selection and loaded legacy root `billing.py`.
+The import ordering was corrected, without changing assertions. Isolated
+capacity collection then passed all three cases, followed by the complete
+146-case suite above. No new warning class, unawaited coroutine or resource
+warning appeared. Python compilation and `git diff --check` also passed.
 
 Acceptance coverage includes all requested categories: purchase, pre/post-expiry
 renewal, 100 simultaneous checks, cross-process lease joining, missing/duplicate/
@@ -281,3 +417,51 @@ conditional on approved backend rollout, renewal-continuity acceptance,
 explicit acknowledgement evidence, and separately approved public billing
 configuration. The independent locked-screen audible SOS launch blocker remains
 unresolved and is not tested or changed by this correction.
+
+## Final technical review findings and disposition
+
+The original PR revision was **not deployable unchanged**. The following
+findings were corrected on the same review branch; deployment must use the
+final reviewed revision, not the original `baa9bcd8` head.
+
+* **High — snapshot straddling expiry:** completion-time projection could cache
+  an incorrect Free result even though its observations preceded expiry.
+  Projection now uses snapshot-start time. Deterministic test proves a second
+  authoritative post-boundary check returns the renewed paid grant.
+* **Medium — baseline membership outage dependency:** creation checked billing
+  before establishing that the new member fit the Free allowance. Count first;
+  consult billing only above that allowance. Real route tests prove below-cap
+  success during outage, above-cap 503 without creation, paid unlimited success,
+  and an authoritative Free family still receiving the existing 402.
+* **Medium — stale cross-process acquisition:** a new result/cooldown published
+  between read and lease acquisition could cause a redundant provider lookup.
+  Atomic observed-mirror/cooldown matching now forces reread. Tests cover both
+  another process's success and failure, plus expired-lease takeover preventing
+  an older worker overwriting the newer result. These are deterministic
+  interleavings against real MongoDB, not separate OS-process load tests.
+* **Medium — raw reconciliation errors:** timeout, transport or malformed JSON
+  errors could escape the direct reconciliation route as HTTP 500.
+  Non-HTTP verification failures now return sanitized HTTP 503; explicit
+  authorization/ownership HTTP errors remain intact. Actual status and
+  reconciliation route tests cover the failure cases and unchanged grants.
+* **Medium — inbox starvation:** natural-order selection could endlessly revisit
+  the first 25 failed identities. Oldest-due ordering lets later pending events
+  run; a 26-event acceptance case verifies this. Retry rate/batch bounds remain.
+
+Safety call-site review: the only server callers of asynchronous billing
+decisions are billing status/cancel/resume/checkout and paid-capacity member
+creation. Google identity/reconciliation are explicitly billing operations.
+Authentication, ordinary family reads/updates, background GPS ingestion,
+tracking, check-ins, medications and SOS activation/fanout do not call these
+decisions. The existing dashboard loads billing separately from safety data;
+its failure does not hold the family screen. SOS delivery was mocked for tests;
+no live notification or audible test was performed.
+
+**Recommendation: GO for a controlled backend-only rollout after owner review,
+manual merge, merged-tree verification and explicit exact-SHA authorization.**
+Webhooks may remain disabled for that rollout. Do not interpret this GO as
+public-launch acceptance or authorization to deploy. Real accelerated-renewal
+acceptance, explicit Google acknowledgement and the independent locked-screen
+audible SOS issue remain open. Actual RevenueCat dashboard signing availability,
+configured transport and Play RTDN delivery still require external verification;
+official HMAC documentation alone does not establish those are enabled.

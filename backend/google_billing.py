@@ -274,7 +274,7 @@ def projection(config, app_user_id, subs, entitlements, products, at=None):
     return grant, chains
 
 
-async def reconcile(db, user_id, client=None):
+async def reconcile(db, user_id, client=None, access_observation=None):
     config = settings()
     user = await db.users.find_one({"id": user_id})
     if not user:
@@ -284,21 +284,31 @@ async def reconcile(db, user_id, client=None):
     app_user_id = await identity(db, user_id)
     token = str(uuid.uuid4())
     at = now()
-    lease = await db.users.find_one_and_update(
-        {"id": user_id, "google_billing_id": app_user_id, "$or": [
+    lease_filter = {"id": user_id, "google_billing_id": app_user_id, "$or": [
             {"google_billing_lock.until": {"$lt": at}},
             {"google_billing_lock": {"$exists": False}},
-        ]},
+        ]}
+    if access_observation is not None:
+        # Another process may publish/unlock after the boundary caller's read.
+        # Compare the exact observed mirror/cooldown atomically with acquisition;
+        # a newer result must be reread, not followed by another provider call.
+        lease_filter["google_subscription"] = access_observation.get("google_subscription")
+        lease_filter["google_billing_retry_after"] = access_observation.get("google_billing_retry_after")
+    lease = await db.users.find_one_and_update(
+        lease_filter,
         {"$set": {"google_billing_lock": {"token": token, "until": at + timedelta(minutes=2)}}},
         return_document=ReturnDocument.AFTER,
     )
     if not lease:
         raise HTTPException(409, "Subscription verification already in progress; retry shortly")
     try:
+        observed_at = now()
         snapshot = await asyncio.wait_for(
             (client or RevenueCat(config)).snapshot(app_user_id), VERIFY_TIMEOUT_SECONDS,
         )
-        grant, chains = projection(config, app_user_id, *snapshot)
+        # A lookup begun before expiration is not post-expiration evidence.
+        # Keep its observation time even if REST pagination finishes later.
+        grant, chains = projection(config, app_user_id, *snapshot, at=observed_at)
         settings()  # A reconciliation pause during a provider await fences writes.
         if not allowed_account(user, config["environment"]):
             raise HTTPException(403, "Sandbox billing approval changed")
@@ -335,7 +345,9 @@ async def reconcile(db, user_id, client=None):
             {"$set": {"google_billing_retry_after": now() + timedelta(seconds=RETRY_SECONDS)}},
         )
         log.warning("Google billing verification deferred reason=%s", type(exc).__name__)
-        raise
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(503, "Subscription verification temporarily unavailable; retry shortly") from None
     finally:
         await db.users.update_one(
             {"id": user_id, "google_billing_lock.token": token}, {"$unset": {"google_billing_lock": ""}},
@@ -375,7 +387,7 @@ async def _refresh_expired(db, user_id, family_id):
             await asyncio.sleep(0.1)
             continue
         try:
-            await reconcile(db, user_id)
+            await reconcile(db, user_id, access_observation=fresh)
             # Re-read membership and the persisted result, not a stale caller.
         except HTTPException as exc:
             if exc.status_code != 409:
@@ -486,7 +498,7 @@ async def sweep(db):
     processed = {}
     async for event in db.google_billing_events.find(
         {"done": False, "next_attempt": {"$lte": now()}}
-    ).limit(25):
+    ).sort([("next_attempt", 1), ("_id", 1)]).limit(25):
         user = await db.users.find_one({"google_billing_id": event["app_user_id"]})
         try:
             if user:

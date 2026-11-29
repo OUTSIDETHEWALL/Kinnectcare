@@ -20,6 +20,9 @@ from fastapi import FastAPI, HTTPException
 from test_google_billing import (
     RUN_MONGO, billing, config, db, google, local_replica, signed, snapshot,
 )
+# The fixture module selects backend/ before imports: the repository also
+# retains a legacy root billing.py. Keep isolated test collection on backend.
+import google_billing_routes
 from test_sos_optional_location import sos, server
 
 
@@ -60,6 +63,197 @@ async def expired_mirror(db):
 
 @RUN_MONGO
 class TestRenewalContinuity:
+    @pytest.mark.asyncio
+    async def test_lookup_started_before_expiry_cannot_cache_free_after_boundary(
+        self, db, config, provider, clock,
+    ):
+        first = snapshot()
+        expiry = google.now() + timedelta(seconds=1)
+        for key in ("ends_at", "current_period_ends_at"):
+            first[0][0][key] = expiry.timestamp() * 1000
+        first[1][0]["expires_at"] = expiry.timestamp() * 1000
+        grant, _ = google.projection(google.settings(), "opaque-id", *first)
+        await db.users.update_one({"id": "buyer"}, {"$set": {"google_subscription": grant}})
+        # Subscription and entitlement reads precede expiry; the final product
+        # request returns afterward. RevenueCat then exposes the renewed period.
+        async def straddled(_):
+            clock[0] = expiry + timedelta(seconds=1)
+            return first
+        provider.side_effect = straddled
+        await google.reconcile(db, "buyer")
+        stored = (await stored_user(db))["google_subscription"]
+        assert google.utc(stored["checked_at"]) < expiry
+        assert google.utc(stored["access_until"]) <= google.now()
+        provider.side_effect = None
+        provider.return_value = snapshot()
+        assert (await billing.build_status_payload(await stored_user(db), db))["plan"] == "family_plan"
+        assert provider.await_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [False, True])
+    async def test_intervening_process_result_fences_stale_lease_acquisition(
+        self, db, config, provider, monkeypatch, failure,
+    ):
+        await expired_mirror(db)
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = google.reconcile
+        async def paused(*args, **kwargs):
+            if kwargs.get("access_observation") is not None:
+                entered.set()
+                await release.wait()
+            return await original(*args, **kwargs)
+        monkeypatch.setattr(google, "reconcile", paused)
+        pending = asyncio.create_task(google.refresh_for_access(db, await stored_user(db)))
+        await entered.wait()
+        if failure:
+            provider.side_effect = HTTPException(503, "Synthetic outage")
+            with pytest.raises(HTTPException):
+                await original(db, "buyer")
+        else:
+            await original(db, "buyer")
+        release.set()
+        if failure:
+            with pytest.raises(HTTPException) as exc:
+                await pending
+            assert exc.value.status_code == 503
+        else:
+            assert google.google_access(await pending)
+        assert provider.await_count == 1
+        assert not (await stored_user(db)).get("google_billing_lock")
+
+    @pytest.mark.asyncio
+    async def test_expired_lease_takeover_cannot_be_overwritten_by_old_worker(
+        self, db, config, provider, clock,
+    ):
+        await expired_mirror(db)
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def blocked(_):
+            entered.set()
+            await release.wait()
+            return snapshot(access=False, status="expired")
+        stale = asyncio.create_task(google.reconcile(
+            db, "buyer", SimpleNamespace(snapshot=blocked),
+        ))
+        await entered.wait()
+        clock[0] += timedelta(minutes=3)
+        await google.reconcile(db, "buyer")
+        newest = copy.deepcopy((await stored_user(db))["google_subscription"])
+        release.set()
+        with pytest.raises(HTTPException) as exc:
+            await stale
+        assert exc.value.status_code == 409
+        assert (await stored_user(db))["google_subscription"] == newest
+        assert google.google_access(await stored_user(db))
+        assert not (await stored_user(db)).get("google_billing_retry_after")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["/api/billing/status", "/api/billing/google/reconcile"])
+    @pytest.mark.parametrize("error", [asyncio.TimeoutError, ValueError, httpx.ConnectError])
+    async def test_provider_failure_returns_http_503_not_free_or_internal_error(
+        self, db, config, provider, monkeypatch, path, error,
+    ):
+        await expired_mirror(db)
+        old = (await stored_user(db))["google_subscription"]
+        provider.side_effect = error("Synthetic unavailable provider")
+        monkeypatch.setattr(server, "db", db)
+        async def current():
+            return await stored_user(db)
+        app = FastAPI()
+        app.include_router(google_billing_routes.router(db, current), prefix="/api")
+        route = next(r for r in server.app.routes if r.path == "/api/billing/status")
+        app.add_api_route(route.path, route.endpoint, methods=["GET"])
+        app.dependency_overrides[server.get_current_user] = current
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://test.invalid") as http:
+            response = await (http.get(path) if path.endswith("/status") else http.post(path, json={}))
+        assert response.status_code == 503, response.text
+        assert (await stored_user(db))["google_subscription"] == old
+        assert "Synthetic" not in response.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("members", [0, 1, 2, 3])
+    async def test_member_creation_within_free_allowance_never_needs_billing(
+        self, db, config, provider, monkeypatch, members,
+    ):
+        await expired_mirror(db)
+        if members:
+            await db.members.insert_many([
+                {"id": f"member-{i}", "family_group_id": "family"} for i in range(members)
+            ])
+        monkeypatch.setattr(server, "db", db)
+        monkeypatch.setattr(server, "require_family_owner", AsyncMock())
+        create = AsyncMock()
+        monkeypatch.setattr(server.fw, "create_dependent", create)
+        provider.side_effect = HTTPException(503, "Synthetic outage")
+        async def current():
+            return await stored_user(db)
+        app = FastAPI()
+        route = next(r for r in server.app.routes if r.path == "/api/members" and "POST" in r.methods)
+        app.add_api_route(route.path, route.endpoint, methods=["POST"])
+        app.dependency_overrides[server.get_current_user] = current
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://test.invalid") as http:
+            response = await http.post("/api/members", json={
+                "name": "Synthetic member", "age": 70, "phone": "", "gender": "other",
+            })
+        if members < billing.FREE_LIMIT_DEFAULT:
+            assert response.status_code == 200, response.text
+            create.assert_awaited_once()
+            provider.assert_not_awaited()
+        else:
+            assert response.status_code == 503, response.text
+            create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_poison_events_cannot_starve_later_due_webhooks(
+        self, db, config, provider, clock,
+    ):
+        await db.users.update_one({"id": "buyer"}, {"$set": {
+            "google_billing_next_check": google.now() + timedelta(days=1),
+        }})
+        for i in range(26):
+            await db.google_billing_events.insert_one({
+                "_id": f"event-{i:02}", "app_user_id": "unknown" if i < 25 else "opaque-id",
+                "done": False, "next_attempt": google.now(), "attempts": 0,
+            })
+        await google.sweep(db)
+        provider.assert_not_awaited()
+        clock[0] += timedelta(seconds=31)
+        await google.sweep(db)
+        assert provider.await_count == 1
+        assert (await db.google_billing_events.find_one({"_id": "event-25"}))["done"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("payer", ["google", "stripe", "free"])
+    async def test_over_baseline_member_creation_preserves_paid_and_free_rules(
+        self, db, config, provider, monkeypatch, payer,
+    ):
+        await expired_mirror(db)
+        await db.members.insert_many([
+            {"id": f"member-{i}", "family_group_id": "family"}
+            for i in range(billing.FREE_LIMIT_DEFAULT)
+        ])
+        if payer == "stripe":
+            await db.users.update_one({"id": "buyer"}, {"$set": {
+                "subscription": {"plan": "family_plan", "status": "active"},
+            }})
+            provider.side_effect = AssertionError("Stripe must not wait for Google")
+        elif payer == "free":
+            provider.return_value = snapshot(status="expired", access=False)
+        monkeypatch.setattr(server, "db", db)
+        monkeypatch.setattr(server, "require_family_owner", AsyncMock())
+        create = AsyncMock()
+        monkeypatch.setattr(server.fw, "create_dependent", create)
+        data = server.FamilyMemberCreate(name="Synthetic", age=70, phone="", gender="other")
+        if payer == "free":
+            with pytest.raises(HTTPException) as exc:
+                await server.create_member(data, await stored_user(db))
+            assert exc.value.status_code == 402
+            create.assert_not_awaited()
+        else:
+            assert (await server.create_member(data, await stored_user(db))).name == "Synthetic"
+            create.assert_awaited_once()
+        if payer == "stripe":
+            provider.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_actual_status_route_never_returns_free_for_confirmed_renewal(
         self, db, config, provider, monkeypatch,
