@@ -4,7 +4,7 @@ import { View, Text, StyleSheet, ScrollView, TouchableOpacity, RefreshControl, A
 import { Icon } from '../../src/Icon';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Colors } from '../../src/theme';
-import { api, Alert } from '../../src/api';
+import { Alert } from '../../src/api';
 import { acknowledgmentErrorMessage } from '../../src/acknowledgmentErrorMessage';
 import { formatRelativeLocal } from '../../src/timeFormat';
 import MemberMap from '../../src/MemberMap';
@@ -49,13 +49,12 @@ function severityTheme(sev: string) {
 export default function Alerts() {
   const router = useRouter();
   const { user } = useAuth();
-  const { alerts, loading, loadError, clearing, load, prepareClear } = useAlertInbox(user);
+  const { alerts, loading, loadError, clearing, load, prepareClear, acknowledge } = useAlertInbox(user);
   const [refreshing, setRefreshing] = useState(false);
 
   const ack = async (id: string) => {
     try {
-      await api.post(`/alerts/${id}/ack`);
-      load();
+      await acknowledge(id);
     } catch (error) {
       RNAlert.alert('Could not acknowledge', acknowledgmentErrorMessage(error));
     }

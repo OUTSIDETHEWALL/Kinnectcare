@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, Image,
   ActivityIndicator, Alert, Linking, Platform, RefreshControl,
@@ -51,6 +51,13 @@ export default function MemberDetail() {
   const [showCheckinSettings, setShowCheckinSettings] = useState(false);
   const [checkinTimeline, setCheckinTimeline] = useState<Array<{ kind: 'checkin'; item: CheckInRecord } | { kind: 'request'; item: CheckinRequest }>>([]);
   const [sendingRequest, setSendingRequest] = useState(false);
+  const loadVersion = useRef(0);
+  const focused = useRef(false);
+  const ownerKey = `${user?.id}:${id}`;
+  const currentOwner = useRef(ownerKey);
+  currentOwner.current = ownerKey;
+  const marking = useRef(new Set<string>());
+  const [pendingMarks, setPendingMarks] = useState<string[]>([]);
   // 20-second forceTick keeps the "X min ago" relative timestamps accurate.
   const [, forceTick] = useState(0);
   // Build 47 — the old "subscribeMember + setMember merge" useEffect
@@ -67,6 +74,8 @@ export default function MemberDetail() {
 
 
   const load = async () => {
+    const version = ++loadVersion.current;
+    const current = () => focused.current && currentOwner.current === ownerKey && version === loadVersion.current;
     try {
       // Build 47 — `/members/{id}` fetch routes through the canonical
       // store.  The store atomically upserts the returned record so
@@ -77,6 +86,7 @@ export default function MemberDetail() {
         api.get(`/reminders/member/${id}`),
         api.get(`/history/member/${id}?days=7`).catch(() => ({ data: null })),
       ]);
+      if (!current()) return;
       // v1.2.8 instrumentation: log what the API returned BEFORE
       // any downstream consumer sees it.  This is now a proof-of-
       // canonical-record marker rather than a proof-of-setState marker.
@@ -91,6 +101,7 @@ export default function MemberDetail() {
           locationName: md.location_name ?? null,
         });
       } catch (_e) {}
+      if (!current()) return;
       setReminders(r.data);
       setHistory(h.data);
       setLoadError(false);
@@ -106,7 +117,7 @@ export default function MemberDetail() {
           ...reqs.map(r => ({ kind: 'request' as const, item: r })),
         ];
         combined.sort((a, b) => new Date(b.item.created_at).getTime() - new Date(a.item.created_at).getTime());
-        setCheckinTimeline(combined.slice(0, 4));
+        if (current()) setCheckinTimeline(combined.slice(0, 4));
       } catch (_e) {
         // Non-fatal — history section stays empty.
       }
@@ -118,6 +129,7 @@ export default function MemberDetail() {
       // on this screen via the locationRefreshState subscription
       // hook below.
       try {
+        if (!current()) return;
         const md: any = m || {};
         if (md.id) {
           const seenMs = md.last_seen ? new Date(md.last_seen).getTime() : 0;
@@ -129,11 +141,12 @@ export default function MemberDetail() {
         }
       } catch (_e) {}
     } catch (_e) {
-      setLoadError(true);
+      if (current()) setLoadError(true);
     }
   };
 
   useFocusEffect(useCallback(() => {
+    focused.current = true;
     // Silent re-fetch on subsequent focuses so the UI (including the Check In button)
     // doesn't unmount/flash. Only the very first load shows the full-screen spinner.
     load().finally(() => setLoading(false));
@@ -156,12 +169,14 @@ export default function MemberDetail() {
       load().catch(() => {});
     });
     return () => {
+      focused.current = false;
+      ++loadVersion.current;
       clearInterval(pollId);
       appStateSub.remove();
       notifSub.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]));
+  }, [id, user?.id]));
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -171,11 +186,28 @@ export default function MemberDetail() {
 
   const markReminder = async (rid: string, status: 'taken' | 'missed') => {
     if (!familyRole.isResolved || member?.user_id !== user?.id) return;
+    if (marking.current.has(rid)) return;
+    const reminder = reminders.find(r => r.id === rid);
+    if (!reminder) return;
+    const occurrence = reminder.action_occurrence;
+    if (reminder.category === 'medication' && !occurrence) {
+      Alert.alert('Refresh medication', 'Refresh this screen before recording a scheduled dose.');
+      return;
+    }
+    marking.current.add(rid);
+    setPendingMarks([...marking.current]);
+    ++loadVersion.current; // A pre-action response cannot overwrite this action.
     try {
-      await api.post(`/reminders/${rid}/mark`, { status });
-      load();
+      await api.post(`/reminders/${rid}/mark`, { status, ...(occurrence || {}) });
+      if (focused.current && currentOwner.current === ownerKey) await load();
     } catch (_e) {
-      Alert.alert('Failed', 'Could not update reminder.');
+      if (focused.current && currentOwner.current === ownerKey) {
+        Alert.alert('Could not update reminder', 'The dose was not confirmed. Refresh and check its status before trying again.');
+        await load();
+      }
+    } finally {
+      marking.current.delete(rid);
+      if (focused.current && currentOwner.current === ownerKey) setPendingMarks([...marking.current]);
     }
   };
 
@@ -609,7 +641,7 @@ export default function MemberDetail() {
           {meds.length === 0 ? (
             <Text style={styles.emptyText}>No medications yet.{canManageReminders ? ' Tap Add to create one.' : ''}</Text>
           ) : meds.map(r => (
-            <ReminderRow key={r.id} reminder={r} canMark={isOwnMemberRecord} canManage={canManageReminders} onMark={markReminder} onDelete={deleteReminder} onEdit={(rid) => router.push(`/edit-medication/${rid}`)} />
+            <ReminderRow key={r.id} reminder={r} busy={pendingMarks.includes(r.id)} canMark={isOwnMemberRecord} canManage={canManageReminders} onMark={markReminder} onDelete={deleteReminder} onEdit={(rid) => router.push(`/edit-medication/${rid}`)} />
           ))}
 
           {history && history.totals && history.totals.logged > 0 && (
@@ -661,10 +693,11 @@ export default function MemberDetail() {
   );
 }
 
-function ReminderRow({ reminder, canMark, canManage, onMark, onDelete, onEdit }: {
+function ReminderRow({ reminder, canMark, canManage, busy = false, onMark, onDelete, onEdit }: {
   reminder: Reminder;
   canMark: boolean;
   canManage: boolean;
+  busy?: boolean;
   onMark: (id: string, s: 'taken' | 'missed') => void;
   onDelete: (id: string, title: string) => void;
   onEdit: (id: string) => void;
@@ -689,6 +722,7 @@ function ReminderRow({ reminder, canMark, canManage, onMark, onDelete, onEdit }:
       <View style={styles.reminderActions}>
         {canMark ? <TouchableOpacity
           testID={`mark-taken-${reminder.id}`}
+          disabled={busy}
           onPress={() => onMark(reminder.id, 'taken')}
           style={[styles.markBtn, isTaken && styles.markBtnTakenActive]}
         >
@@ -696,6 +730,7 @@ function ReminderRow({ reminder, canMark, canManage, onMark, onDelete, onEdit }:
         </TouchableOpacity> : null}
         {canMark ? <TouchableOpacity
           testID={`mark-missed-${reminder.id}`}
+          disabled={busy}
           onPress={() => onMark(reminder.id, 'missed')}
           style={[styles.markBtn, isMissed && styles.markBtnMissedActive]}
         >

@@ -40,4 +40,11 @@ describe('medication notification RootNav route', () => {
       occurrence_id: 'occurrence-aspirin-1400',
     })).toBeNull();
   });
+  it.each([
+    { type: 'medication', reminder_id: 'legacy-family' },
+    { type: 'medication', stage: 'family_alert' },
+    { type: 'medication', subtype: 'self_due', stage: 'family_alert' },
+  ])('does not offer dose confirmation for ambiguous/caregiver payload %j', data => {
+    expect(medicationSelfDueRoute(data)).toBeNull();
+  });
 });

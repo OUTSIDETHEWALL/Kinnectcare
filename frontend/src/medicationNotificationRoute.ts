@@ -25,7 +25,9 @@ export type MedicationSelfDueRoute = {
  */
 export function medicationSelfDueRoute(data: any): MedicationSelfDueRoute | null {
   if (data?.type !== 'medication') return null;
-  if (data?.subtype && data.subtype !== 'self_due') return null;
+  // Incomplete legacy caregiver pushes also say type=medication. Do not
+  // infer "take this dose" from that type alone.
+  if (data?.subtype !== 'self_due' || data?.stage === 'family_alert') return null;
 
   return {
     pathname: '/(modals)/acknowledge',

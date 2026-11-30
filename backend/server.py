@@ -432,6 +432,8 @@ class Reminder(BaseModel):
     taken: bool = False
     last_marked_at: Optional[datetime] = None
     last_marked_date: Optional[str] = None
+    # Read-time action identity; never inferred from the mutable status badge.
+    action_occurrence: Optional[dict] = None
     # ---- Refill tracking (medication category only) ----
     # `days_supply`             — calendar days the supply is expected to last
     # `refill_reminder_days`    — fire a refill reminder this many days
@@ -4312,7 +4314,7 @@ async def clear_all_alerts(current=Depends(get_current_user)):
 async def list_reminders(current=Depends(get_current_user)):
     await reset_daily_reminder_statuses(current["family_group_id"], current)
     docs = await db.reminders.find({"family_group_id": current["family_group_id"]}, {"_id": 0}).to_list(2000)
-    return [Reminder.model_validate(d) for d in docs]
+    return [await _reminder_action_view(d, current) for d in docs]
 
 
 @api_router.get("/reminders/member/{member_id}", response_model=List[Reminder])
@@ -4321,7 +4323,7 @@ async def list_member_reminders(member_id: str, current=Depends(get_current_user
     docs = await db.reminders.find(
         {"family_group_id": current["family_group_id"], "member_id": member_id}, {"_id": 0}
     ).to_list(2000)
-    return [Reminder.model_validate(d) for d in docs]
+    return [await _reminder_action_view(d, current) for d in docs]
 
 
 @api_router.post("/reminders", response_model=Reminder)
@@ -4461,10 +4463,14 @@ async def _resolve_mark_occurrence(
     if body.member_id and body.member_id != rem.get("member_id"):
         raise HTTPException(status_code=400, detail="member_id does not match the reminder target")
 
-    # An old TOOK_IT/DONE action has no occurrence fields. Resolve it using
+    # Old TOOK_IT/DONE and manual medication-miss actions lack occurrence
+    # fields. Resolve them using
     # the deterministic most-recent local slot; it must not expire merely
     # because the scheduler's short delivery window has elapsed.
-    if slot_time is None and body.status == "taken":
+    if slot_time is None and (
+        body.status == "taken"
+        or (body.status == "missed" and rem.get("category", "medication") == "medication")
+    ):
         if body.occurrence_id or body.local_date:
             raise HTTPException(
                 status_code=400,
@@ -4513,6 +4519,15 @@ async def _resolve_mark_occurrence(
         "slot_time": slot_time,
         "local_date": local_date,
     }
+
+
+async def _reminder_action_view(rem: dict, current: dict) -> Reminder:
+    # Preserve the existing owner-timezone / nearest-prior-slot rule. Expose
+    # that identity so a delayed UI action cannot drift to the next dose.
+    occurrence = None
+    if rem.get("category", "medication") == "medication":
+        occurrence = await _legacy_mark_occurrence(rem, current, datetime.now(timezone.utc))
+    return Reminder.model_validate({**rem, "action_occurrence": occurrence})
 
 
 async def _claim_medication_acknowledgment(occurrence: dict, now: datetime, *, tx=None) -> str:
@@ -4854,6 +4869,8 @@ async def mark_reminder(reminder_id: str, body: ReminderMark, current=Depends(ge
 
     await require_reminder_self_target(rem, current)
     occurrence = await _resolve_mark_occurrence(rem, body, current, now)
+    if body.status == "missed" and rem.get("category", "medication") == "medication" and not occurrence:
+        raise HTTPException(409, "A scheduled medication occurrence is required; refresh the reminder")
     if occurrence:
         occurrence["family_group_id"] = current["family_group_id"]
     today = (occurrence or {}).get("local_date") or local_today_str(current)
