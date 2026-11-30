@@ -951,7 +951,8 @@ describe('RootLayout — authenticated medication notification startup', () => {
     [{
       type: 'medication', subtype: 'family_alert', alert_id: 'caregiver-one',
       reminder_id: 'reminder-one',
-    }, '/(modals)/acknowledge'],
+    }, '/(tabs)/alerts'],
+    [{ type: 'medication', reminder_id: 'legacy-miss' }, '/(tabs)/alerts'],
     [{
       type: 'are_you_ok_request', request_id: 'welfare-one', member_id: 'member-one',
     }, '/are-you-ok-response'],
@@ -963,7 +964,11 @@ describe('RootLayout — authenticated medication notification startup', () => {
       await flushPromises();
     });
     await act(async () => { mockNotificationCallback!(payload); });
-    expect(mockRouterReplace).toHaveBeenLastCalledWith(expect.objectContaining({ pathname }));
+    if (pathname === '/(tabs)/alerts') {
+      expect(mockRouterReplace).toHaveBeenLastCalledWith(pathname);
+    } else {
+      expect(mockRouterReplace).toHaveBeenLastCalledWith(expect.objectContaining({ pathname }));
+    }
     await act(async () => { renderer.unmount(); });
   });
 });

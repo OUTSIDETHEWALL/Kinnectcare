@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
 import { api, type Alert } from './api';
 import {
   alertScope, alertStorage, decodeDismissals, persistSosDismissals,
@@ -11,6 +12,7 @@ type Session = {
   scope: AlertScope; controller: AbortController; rows: Alert[]; marks: SosDismissals;
   ready?: Promise<void>; request: number; applied: number; clearing: boolean;
   deleted: Set<string>; loading: boolean; error: boolean;
+  revision: number; inFlight: number; acknowledging: Set<string>;
 };
 
 /** Raw incident cache and local notification dismissals are deliberately separate. */
@@ -32,6 +34,7 @@ export function useAlertInbox(user?: { id?: string | null; family_group_id?: str
     const s: Session | null = scope ? {
       scope, controller: new AbortController(), rows: [], marks: {}, request: 0, applied: 0,
       clearing: false, deleted: new Set(), loading: true, error: false,
+      revision: 0, inFlight: 0, acknowledging: new Set(),
     } : null;
     session.current = s;
     return () => {
@@ -69,24 +72,31 @@ export function useAlertInbox(user?: { id?: string | null; family_group_id?: str
     await hydrate(s);
     if (!current(s)) return;
     const request = ++s.request;
+    const revision = s.revision;
+    ++s.inFlight;
     try {
       const r = await api.get('/alerts', { signal: s.controller.signal });
       if (!current(s) || request < s.applied) return;
       if (!Array.isArray(r.data)) throw new Error('Invalid alerts response');
       s.applied = request;
-      s.rows = r.data;
+      // A mutation fence applies to ordinary acknowledgment state, not SOS
+      // arrivals/reopenings. Never discard a new emergency while clearing.
+      s.rows = revision === s.revision ? r.data : [
+        ...r.data.filter((a: Alert) => a.type === 'sos'),
+        ...s.rows.filter(a => a.type !== 'sos'),
+      ];
       s.error = false;
       s.loading = false;
       publish(s);
       try { await cache(s); } catch { /* Raw cache failure does not discard live alerts. */ }
     } catch {
-      if (current(s) && request >= s.applied) {
+      if (current(s) && revision === s.revision && request >= s.applied) {
         s.applied = request;
         s.error = true;
         s.loading = false;
         publish(s);
       }
-    }
+    } finally { --s.inFlight; }
   };
 
   useFocusEffect(useCallback(() => {
@@ -95,13 +105,35 @@ export function useAlertInbox(user?: { id?: string | null; family_group_id?: str
     void loadSession(s);
     const t1 = setTimeout(() => { void loadSession(s); }, 1500);
     const t2 = setTimeout(() => { void loadSession(s); }, 4000);
-    return () => { clearTimeout(t1); clearTimeout(t2); };
+    // Retry only a failed focused inbox; never poll in the background or
+    // accumulate 45-second requests during an outage.
+    const retry = setInterval(() => {
+      if (s.error && !s.inFlight && AppState.currentState === 'active') void loadSession(s);
+    }, 15_000);
+    const resume = AppState.addEventListener('change', next => {
+      if (next === 'active' && !s.inFlight) void loadSession(s);
+    });
+    return () => { clearTimeout(t1); clearTimeout(t2); clearInterval(retry); resume.remove(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]));
 
   const load = async () => {
     const s = session.current;
     if (s) await loadSession(s);
+  };
+
+  const acknowledge = async (id: string) => {
+    const s = session.current;
+    if (!s || !current(s) || s.acknowledging.has(id)) return;
+    s.acknowledging.add(id);
+    ++s.revision;
+    try {
+      await api.post(`/alerts/${id}/ack`);
+    } finally {
+      s.acknowledging.delete(id);
+      ++s.revision;
+      if (current(s)) await loadSession(s);
+    }
   };
 
   // Snapshot both ownership and resolution generation when opening the dialog.
@@ -113,6 +145,7 @@ export function useAlertInbox(user?: { id?: string | null; family_group_id?: str
       if (!s || !current(s) || s.scope.key !== ownerKey) throw new Error('Account or family changed. Reopen Clear All.');
       if (s.clearing) return;
       s.clearing = true;
+      ++s.revision;
       publish(s);
       try {
         const resolved = selected.filter(a => sosResolution(a) !== null).filter(a =>
@@ -147,6 +180,7 @@ export function useAlertInbox(user?: { id?: string | null; family_group_id?: str
           }`,
         );
       } finally {
+        ++s.revision;
         if (current(s)) { s.clearing = false; publish(s); }
       }
     };
@@ -154,6 +188,6 @@ export function useAlertInbox(user?: { id?: string | null; family_group_id?: str
   const owned = view.key === key;
   return {
     alerts: owned ? view.rows : [], loading: !!key && (!owned || view.loading),
-    loadError: owned && view.error, clearing: owned && view.clearing, load, prepareClear,
+    loadError: owned && view.error, clearing: owned && view.clearing, load, prepareClear, acknowledge,
   };
 }

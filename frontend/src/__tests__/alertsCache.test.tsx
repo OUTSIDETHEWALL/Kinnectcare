@@ -39,6 +39,7 @@ jest.mock('react-native', () => {
     TouchableOpacity: wrap('TouchableOpacity'),
     RefreshControl: wrap('RefreshControl'),
     ActivityIndicator: wrap('ActivityIndicator'),
+    AppState: { currentState: 'active', addEventListener: () => ({ remove: jest.fn() }) },
     StyleSheet: { create: (s: any) => s, flatten: (s: any) => s },
     Platform: {
       select: (obj: any) => obj.default ?? obj.ios ?? Object.values(obj)[0],

@@ -550,29 +550,11 @@ function RootNav() {
       }
       return;
     }
-    if (t === 'medication' && (subtype === 'family_alert' || stage === 'family_alert')) {
-      // Family alert → also open the acknowledge panel but in
-      // "checked on them" mode (the screen detects this via stage).
-      try {
-        router.replace({
-          pathname: '/(modals)/acknowledge',
-          params: {
-            type: 'medication',
-            reminder_id: data?.reminder_id || '',
-            title: data?.title || '',
-            member_name: data?.member_name || '',
-            stage: 'family_alert',
-            alert_id: data?.alert_id || '',
-            member_id: data?.member_id || '',
-            slot_time: data?.slot_time || '',
-            local_date: data?.local_date || data?.occurrence_date || '',
-            occurrence_id: data?.occurrence_id || '',
-            notification_id: data?.notification_id || '',
-          },
-        } as any);
-      } catch (_e) {
-        router.replace('/(tabs)/alerts');
-      }
+    if (t === 'medication') {
+      // Caregiver and ambiguous legacy pushes open the family inbox, where
+      // acknowledgment cannot falsely assert that another person took a dose.
+      __logRoute('/(tabs)/alerts');
+      router.replace('/(tabs)/alerts');
       return;
     }
     if (t === 'sos') {

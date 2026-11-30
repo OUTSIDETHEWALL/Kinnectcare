@@ -424,6 +424,9 @@ export type Reminder = {
   taken: boolean;
   last_marked_at?: string | null;
   last_marked_date?: string | null;
+  action_occurrence?: {
+    member_id: string; slot_time: string; local_date: string; occurrence_id: string;
+  } | null;
   // Refill tracking (medication only)
   days_supply?: number | null;
   refill_reminder_days?: number | null;

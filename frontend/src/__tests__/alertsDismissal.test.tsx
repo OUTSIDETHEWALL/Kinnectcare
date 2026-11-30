@@ -8,9 +8,17 @@ jest.mock('react-native', () => {
     ActivityIndicator: wrap('ActivityIndicator'), StyleSheet: { create: (x: any) => x },
     Alert: { alert: jest.fn() }, Linking: { openURL: jest.fn() },
     Platform: { OS: 'android', select: (x: any) => x.android ?? x.default },
+    AppState: {
+      currentState: 'active',
+      addEventListener: (_: string, callback: (state: string) => void) => {
+        mockResume = callback;
+        return { remove: jest.fn() };
+      },
+    },
   };
 });
 let mockFocus: (() => void | (() => void)) | undefined;
+let mockResume: (state: string) => void;
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush }),
@@ -115,11 +123,83 @@ afterEach(async () => {
   jest.useRealTimers();
 });
 
+test('delayed pre-acknowledgment read cannot restore an unacknowledged dose alert', async () => {
+  server = [ordinary()];
+  const tree = await mount();
+  const old = deferred();
+  mockGet.mockImplementationOnce(() => old.promise);
+  let pending!: Promise<void>;
+  await act(async () => { pending = refresh(tree); });
+  mockPost.mockImplementation(async () => {
+    server[0].acknowledged = true;
+    return { data: { ok: true } };
+  });
+  await act(async () => { await nodes(tree, 'alert-ack-ordinary')[0].props.onPress({ stopPropagation() {} }); });
+  await act(async () => {
+    old.resolve({ data: [ordinary()] });
+    await pending;
+  });
+  expect(text(tree)).toContain('0 active · 1 cleared');
+});
+
+test('repeated acknowledgment taps have one in-flight mutation', async () => {
+  server = [ordinary()];
+  const tree = await mount();
+  const post = deferred();
+  mockPost.mockReturnValue(post.promise);
+  const button = nodes(tree, 'alert-ack-ordinary')[0];
+  let first: Promise<void>;
+  await act(async () => {
+    first = button.props.onPress({ stopPropagation() {} });
+    await button.props.onPress({ stopPropagation() {} });
+  });
+  expect(mockPost).toHaveBeenCalledTimes(1);
+  await act(async () => { post.resolve({ data: { ok: true } }); await first!; });
+});
+
+test('lost mutation response reloads authoritative state without optimistic success', async () => {
+  server = [ordinary()];
+  const tree = await mount();
+  mockPost.mockImplementation(async () => {
+    server[0].acknowledged = true;
+    throw new Error('Connection lost after server commit');
+  });
+  await act(async () => { await nodes(tree, 'alert-ack-ordinary')[0].props.onPress({ stopPropagation() {} }); });
+  expect(text(tree)).toContain('0 active · 1 cleared');
+  expect(dialogs).toHaveBeenCalledWith('Could not acknowledge', expect.any(String));
+});
+
+test('focused offline inbox retries after reconnect without overlapping pending recovery reads', async () => {
+  mockGet.mockRejectedValue(new Error('offline'));
+  const tree = await mount();
+  const pending = deferred();
+  mockGet.mockReturnValue(pending.promise);
+  await act(async () => { jest.advanceTimersByTime(4000); });
+  const before = mockGet.mock.calls.length;
+  await act(async () => { jest.advanceTimersByTime(30_000); });
+  expect(mockGet).toHaveBeenCalledTimes(before);
+  await act(async () => { pending.resolve({ data: [sos('active', { resolved: false })] }); });
+  expect(nodes(tree, 'alert-active').length).toBeGreaterThan(0);
+  // Foreground resume refreshes even when the earlier initial error recovered.
+  await act(async () => { mockResume('active'); });
+  expect(mockGet.mock.calls.length).toBe(before + 1);
+});
+
+test('failed focused inbox recovers on its bounded retry without user navigation', async () => {
+  mockGet.mockRejectedValue(new Error('offline'));
+  const tree = await mount();
+  await act(async () => { jest.advanceTimersByTime(4000); });
+  mockGet.mockResolvedValue({ data: [sos('active', { resolved: false })] });
+  await act(async () => { jest.advanceTimersByTime(11_000); });
+  expect(nodes(tree, 'alert-active').length).toBeGreaterThan(0);
+  expect(text(tree)).toContain('1 active');
+});
+
 test.each([false, true])('opening an unresolved SOS only navigates, acknowledged=%s', async acknowledged => {
   server = [sos('incident', { resolved: false, resolved_at: null, acknowledged })];
   const original = JSON.stringify(server);
   const tree = await mount();
-  const card = nodes(tree, 'alert-incident').find(node => node.type === 'TouchableOpacity')!;
+  const card = nodes(tree, 'alert-incident').find((node: any) => node.type === 'TouchableOpacity')!;
   await act(async () => { card.props.onPress(); });
   expect(mockPush).toHaveBeenCalledWith({ pathname: '/alert/[id]', params: { id: 'incident' } });
   expect(mockPush).toHaveBeenCalledTimes(1);
