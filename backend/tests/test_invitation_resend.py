@@ -40,7 +40,8 @@ async def test_resend_keeps_same_email_link_expiry_and_assigned_role():
     for key, value in before.items():
         assert db.family_invites.rows[0][key] == value
     assert inv["token"] in send.call_args.args[2]
-    assert "Download Kinnship" in send.call_args.kwargs["html"]
+    assert "Download Kinnship" not in send.call_args.kwargs["html"]
+    assert send.call_args.kwargs["html"].count("<a ") == 1
     assert "Join Owner&#x27;s Family" in send.call_args.kwargs["html"]
 
 

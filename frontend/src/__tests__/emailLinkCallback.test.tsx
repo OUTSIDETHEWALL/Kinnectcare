@@ -9,7 +9,7 @@ let mockUser: any = null;
 const state = 'a'.repeat(64);
 jest.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator', ScrollView: 'ScrollView', Text: 'Text',
-  TextInput: 'TextInput', TouchableOpacity: 'TouchableOpacity',
+  TextInput: 'TextInput', TouchableOpacity: 'TouchableOpacity', View: 'View',
 }));
 jest.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }));
 jest.mock('expo-router', () => ({ useRouter: () => ({ replace: mockReplace }) }));
@@ -80,6 +80,73 @@ describe('real email callback screen cold and warm delivery', () => {
     await act(async () => { tree = create(<Callback />); });
     expect(JSON.stringify(tree!.toJSON())).toContain('Create my family');
     expect(mockAccept).not.toHaveBeenCalled();
+  });
+  const discovered = (multiple = false, needsProfile = false) => ({
+    needs_invitation_confirmation: true, needs_profile: needsProfile,
+    previous_family_id: needsProfile ? null : 'previous',
+    previous_family_name: 'Previous Family', can_defer: !needsProfile,
+    invitations: [
+      { token: 'INV-ONE', family_group_id: 'target', family_name: "Charles's Family", inviter_name: 'Charles' },
+      ...(multiple ? [{ token: 'INV-TWO', family_group_id: 'other', family_name: 'Other Family', inviter_name: 'Other' }] : []),
+    ],
+  });
+  it('finds an existing account invitation without an original invitation URL and requires confirmation', async () => {
+    mockPost.mockResolvedValueOnce({ data: discovered() });
+    mockURL = link('7'.repeat(64));
+    await act(async () => { tree = create(<Callback />); });
+    expect(mockAccept).not.toHaveBeenCalled();
+    expect(JSON.stringify(tree!.toJSON())).toContain('You will leave Previous Family');
+    expect(mockPost.mock.calls[0][1].discover_invitations).toBe(true);
+    await act(async () => { await tree!.root.findByProps({ testID: 'confirm-discovered-invitation' }).props.onPress(); });
+    expect(mockPost.mock.calls[1][1]).toMatchObject({
+      selected_invite_token: 'INV-ONE', expected_family_id: 'target',
+      previous_family_id: 'previous', confirmed: true, create_family: false,
+    });
+    expect(mockAccept).toHaveBeenCalledTimes(1);
+  });
+  it('does not choose automatically among multiple invitations', async () => {
+    mockPost.mockResolvedValueOnce({ data: discovered(true) });
+    mockURL = link('8'.repeat(64));
+    await act(async () => { tree = create(<Callback />); });
+    expect(tree!.root.findByProps({ testID: 'confirm-discovered-invitation' }).props.disabled).toBe(true);
+    expect(mockAccept).not.toHaveBeenCalled();
+    await act(async () => { tree!.root.findByProps({ testID: 'invitation-choice-INV-TWO' }).props.onPress(); });
+    await act(async () => { await tree!.root.findByProps({ testID: 'confirm-discovered-invitation' }).props.onPress(); });
+    expect(mockPost.mock.calls[1][1].selected_invite_token).toBe('INV-TWO');
+  });
+  it('collects a genuinely new account name without offering independent family creation', async () => {
+    mockPost.mockResolvedValueOnce({ data: discovered(false, true) });
+    mockURL = link('9'.repeat(64));
+    await act(async () => { tree = create(<Callback />); });
+    expect(JSON.stringify(tree!.toJSON())).not.toContain('Create my family');
+    expect(tree!.root.findByProps({ testID: 'confirm-discovered-invitation' }).props.disabled).toBe(true);
+    await act(async () => { tree!.root.findByType('TextInput' as any).props.onChangeText('Joyce'); });
+    await act(async () => { await tree!.root.findByProps({ testID: 'confirm-discovered-invitation' }).props.onPress(); });
+    expect(mockPost.mock.calls[1][1]).toMatchObject({
+      full_name: 'Joyce', create_family: false, confirmed: true, previous_family_id: null,
+    });
+  });
+  it('preserves the invitation choice after an interrupted confirmation', async () => {
+    mockPost.mockResolvedValueOnce({ data: discovered() }).mockRejectedValueOnce(new Error('Network interrupted'));
+    mockURL = link('a'.repeat(64));
+    await act(async () => { tree = create(<Callback />); });
+    await act(async () => { await tree!.root.findByProps({ testID: 'confirm-discovered-invitation' }).props.onPress(); });
+    // onPress returns void; flush its asynchronous redemption too.
+    await act(async () => {});
+    expect(mockAccept).not.toHaveBeenCalled();
+    expect(JSON.stringify(tree!.toJSON())).toContain('Network interrupted');
+    expect(tree!.root.findByProps({ testID: 'confirm-discovered-invitation' }).props.disabled).toBe(false);
+    await act(async () => { await tree!.root.findByProps({ testID: 'confirm-discovered-invitation' }).props.onPress(); });
+    expect(mockAccept).toHaveBeenCalledTimes(1);
+  });
+  it('lets an existing account continue without joining', async () => {
+    mockPost.mockResolvedValueOnce({ data: discovered() });
+    mockURL = link('b'.repeat(64));
+    await act(async () => { tree = create(<Callback />); });
+    await act(async () => { await tree!.root.findByProps({ testID: 'defer-discovered-invitations' }).props.onPress(); });
+    expect(mockPost.mock.calls[1][1].defer_invitations).toBe(true);
+    expect(mockPost.mock.calls[1][1].confirmed).toBeUndefined();
+    expect(mockAccept).toHaveBeenCalledTimes(1);
   });
   it('completes an invited profile without offering or requesting a separate family', async () => {
     mockPost.mockResolvedValueOnce({ data: { needs_profile: true, invited: true } });

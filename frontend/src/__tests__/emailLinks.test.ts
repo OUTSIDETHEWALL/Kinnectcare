@@ -70,7 +70,7 @@ describe('device-bound email links', () => {
     mockGet.mockResolvedValue(JSON.stringify({ [state]: { verifier: 'b'.repeat(64), at: Date.now() } }));
     await redeemEmailLink(token, state);
     expect(mockPost).toHaveBeenCalledWith('/auth/email-link/verify', {
-      token, verifier: 'b'.repeat(64), full_name: '', create_family: false,
+      token, verifier: 'b'.repeat(64), full_name: '', create_family: false, discover_invitations: true,
     });
   });
   it('rejects proof that expired locally before contacting the server', async () => {

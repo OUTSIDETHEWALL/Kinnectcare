@@ -47,6 +47,17 @@ membership/role creation before invitation acceptance. Keep unrelated protected
 actions out of invitation redirects; validate the real root and permission-screen
 handoff, not only the token helpers. Never silently repair a live account.
 
+Recipients must not have to retrieve the original invitation email after
+installation and sign-in. Use their verified identity to discover pending
+invitations before independent-family setup; always require joining confirmation
+and a choice when several invitations exist.
+
+**Why:** The user explicitly required one invitation email and no second
+invitation-link retrieval, while preserving identity and consent protections.
+
+**How to apply:** Treat install attribution as optional context. Preserve the
+separate secure authentication step; do not turn an invitation into identity proof.
+
 An invitation error after a successful join is navigation recovery, not permission
 to repeat a transfer or repair production membership. Recognize current membership
 read-only and keep every invitation error dismissible.
