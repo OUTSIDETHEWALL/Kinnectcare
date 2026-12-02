@@ -956,7 +956,7 @@ def build_router(
             await tx.users.update_one({"id": data.user_id}, {"$set": {"location_sharing_enabled": False}})
             return {"ok": True, "removed_user_id": data.user_id}
 
-        return await fw.transaction(db, transaction)
+        return await fw.transaction(db, transaction, timeout=fw.FAMILY_TRANSFER_TIMEOUT_SECONDS)
 
     # ----- Email invitations (per-recipient tokens) -----
     async def deliver_invitation(inv, group):
