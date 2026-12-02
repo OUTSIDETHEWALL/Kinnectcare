@@ -186,3 +186,110 @@ test.each(['cancel', 'resume'])('dual-provider %s UI explicitly manages Stripe w
   expect(mockManagementPost).toHaveBeenCalledWith(`/billing/${action}`, { provider: 'stripe' });
   expect(alerts.mock.calls[alerts.mock.calls.length - 1][0]).toContain('Stripe');
 });
+
+const googleSubscriber = {
+  plan: 'family_plan', billing_provider: 'google_play',
+  billing_providers: ['google_play'], is_billing_owner: true,
+  cancel_at_period_end: false, current_period_end: '2027-01-01T00:00:00Z',
+};
+
+async function mountManage(status: any) {
+  mockStatus.mockResolvedValue(status);
+  await act(async () => { tree = TestRenderer.create(<Manage />); });
+}
+
+function googleCancelDialog() {
+  const alerts = require('react-native').Alert.alert as jest.Mock;
+  return alerts.mock.calls[alerts.mock.calls.length - 1];
+}
+
+test('Google owner sees an accessible cancellation button below the existing management option', async () => {
+  await mountManage(googleSubscriber);
+  const buttons = tree.root.findAllByType('TouchableOpacity' as any);
+  const portalIndex = buttons.findIndex((node: any) => node.props.testID === 'subscription-portal');
+  const cancelIndex = buttons.findIndex((node: any) => node.props.testID === 'subscription-google-cancel');
+  expect(cancelIndex).toBe(portalIndex + 1);
+  expect(buttons[cancelIndex].props.accessibilityRole).toBe('button');
+  expect(buttons[cancelIndex].props.accessibilityLabel).toBe('Cancel Subscription');
+  expect(buttons[cancelIndex].props.disabled).toBe(false);
+  expect(tree.root.findAllByProps({ testID: 'subscription-cancel' })).toHaveLength(0);
+});
+
+test('Google cancellation confirmation keeps the subscription unless the user continues', async () => {
+  await mountManage(googleSubscriber);
+  await act(async () => { tree.root.findByProps({ testID: 'subscription-google-cancel' }).props.onPress(); });
+  const [title, message, buttons] = googleCancelDialog();
+  expect(title).toBe('Cancel your subscription?');
+  expect(message).toBe("You'll be taken to Google Play to cancel your subscription. Your Family Plan benefits will remain available until the end of your current paid period.");
+  expect(buttons.map((b: any) => b.text)).toEqual(['Keep Subscription', 'Continue to Google Play']);
+  expect(buttons[0]).toEqual({ text: 'Keep Subscription', style: 'cancel' });
+  // Native Alert dismisses the cancel action without invoking any mutation.
+  expect(require('react-native').Linking.openURL).not.toHaveBeenCalled();
+  expect(mockManagementPost).not.toHaveBeenCalled();
+  expect(mockPurchase).not.toHaveBeenCalled();
+  expect(mockRestore).not.toHaveBeenCalled();
+});
+
+test('Continue reuses the working Google management destination without changing paid status', async () => {
+  const linking = require('react-native').Linking.openURL as jest.Mock;
+  linking.mockResolvedValue(undefined);
+  await mountManage(googleSubscriber);
+  await act(async () => { tree.root.findByProps({ testID: 'subscription-google-cancel' }).props.onPress(); });
+  const [, , buttons] = googleCancelDialog();
+  await act(async () => { buttons[1].onPress(); });
+  expect(linking).toHaveBeenCalledWith('https://play.google.com/store/account/subscriptions');
+  const destination = linking.mock.calls[0][0];
+  await act(async () => { await tree.root.findByProps({ testID: 'subscription-portal' }).props.onPress(); });
+  expect(linking.mock.calls[1][0]).toBe(destination);
+  expect(mockManagementPost).not.toHaveBeenCalled();
+  expect(mockStatus).toHaveBeenCalledTimes(1);
+  expect(tree.root.findAllByProps({ testID: 'subscription-upgrade-cta' })).toHaveLength(0);
+  expect(tree.root.findAllByProps({ testID: 'subscription-google-cancel' })).toHaveLength(1);
+  expect(require('react-native').Alert.alert).toHaveBeenCalledTimes(1);
+});
+
+test('a Google management launch failure offers a manual fallback and preserves access', async () => {
+  const linking = require('react-native').Linking.openURL as jest.Mock;
+  linking.mockRejectedValueOnce(new Error('No browser available'));
+  await mountManage(googleSubscriber);
+  await act(async () => { tree.root.findByProps({ testID: 'subscription-google-cancel' }).props.onPress(); });
+  const [, , buttons] = googleCancelDialog();
+  await act(async () => { buttons[1].onPress(); });
+  expect(require('react-native').Alert.alert).toHaveBeenLastCalledWith(
+    'Could not open Google Play', 'Open Play Store and choose Payments & subscriptions.',
+  );
+  expect(mockManagementPost).not.toHaveBeenCalled();
+  expect(tree.root.findAllByProps({ testID: 'subscription-upgrade-cta' })).toHaveLength(0);
+});
+
+test.each([
+  ['free', { plan: 'free' }],
+  ['expired Google subscription', { ...googleSubscriber, plan: 'free' }],
+  ['Stripe subscriber', { ...googleSubscriber, billing_provider: 'stripe', billing_providers: ['stripe'] }],
+  ['family beneficiary', { ...googleSubscriber, is_billing_owner: false }],
+  ['already stopping renewal', { ...googleSubscriber, cancel_at_period_end: true }],
+  ['unknown billing status', null],
+])('%s does not see a Google cancellation action', async (_label, status) => {
+  await mountManage(status);
+  expect(tree.root.findAllByProps({ testID: 'subscription-google-cancel' })).toHaveLength(0);
+});
+
+test('Stripe subscribers retain their existing billing portal and explicit Stripe cancellation', async () => {
+  const status = { ...googleSubscriber, billing_provider: 'stripe', billing_providers: ['stripe'],
+    stripe_manage_url: 'https://billing.stripe.test/portal' };
+  require('react-native').Linking.canOpenURL = jest.fn().mockResolvedValue(true);
+  await mountManage(status);
+  await act(async () => { await tree.root.findByProps({ testID: 'subscription-portal' }).props.onPress(); });
+  expect(require('react-native').Linking.openURL).toHaveBeenCalledWith(status.stripe_manage_url);
+  expect(tree.root.findAllByProps({ testID: 'subscription-cancel' })).toHaveLength(1);
+  expect(mockManagementPost).not.toHaveBeenCalled();
+});
+
+test('Google restore keeps its original handler on Manage Subscription', async () => {
+  mockRestore.mockResolvedValueOnce(googleSubscriber);
+  await mountManage(googleSubscriber);
+  await act(async () => { await tree.root.findByProps({ testID: 'subscription-google-restore' }).props.onPress(); });
+  expect(mockRestore).toHaveBeenCalledTimes(1);
+  expect(mockPurchase).not.toHaveBeenCalled();
+  expect(mockManagementPost).not.toHaveBeenCalled();
+});

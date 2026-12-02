@@ -141,6 +141,17 @@ export default function ManageSubscription() {
     }
   };
 
+  const onGoogleCancel = () => {
+    Alert.alert(
+      'Cancel your subscription?',
+      "You'll be taken to Google Play to cancel your subscription. Your Family Plan benefits will remain available until the end of your current paid period.",
+      [
+        { text: 'Keep Subscription', style: 'cancel' },
+        { text: 'Continue to Google Play', onPress: () => { void onOpenPortal(); } },
+      ],
+    );
+  };
+
   if (loading) {
     return (
       <SafeAreaView style={styles.container}>
@@ -267,6 +278,25 @@ export default function ManageSubscription() {
             {busy
               ? <ActivityIndicator color={Colors.primary} />
               : <Icon name="open-outline" size={18} color={Colors.textTertiary} />}
+          </TouchableOpacity>
+        )}
+
+        {googleOwned && isPaid && !familyBeneficiary && !cancellingAtEnd && (
+          <TouchableOpacity
+            testID="subscription-google-cancel"
+            accessibilityRole="button"
+            accessibilityLabel="Cancel Subscription"
+            onPress={onGoogleCancel}
+            activeOpacity={0.85}
+            style={[styles.portalBtn, { marginBottom: 12 }]}
+            disabled={busy}
+          >
+            <Icon name="calendar-outline" size={20} color={Colors.primary} />
+            <View style={{ flex: 1, marginLeft: 12 }}>
+              <Text style={styles.portalBtnTitle}>Cancel Subscription</Text>
+              <Text style={styles.portalBtnSub}>Continue in Google Play to stop renewal.</Text>
+            </View>
+            <Icon name="chevron-forward" size={18} color={Colors.textTertiary} />
           </TouchableOpacity>
         )}
 
