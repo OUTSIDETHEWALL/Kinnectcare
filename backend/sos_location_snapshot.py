@@ -1,5 +1,5 @@
 """Incident-bound GPS evidence; never acquires GPS or changes notification delivery."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import asyncio
 import logging
 import math
@@ -8,6 +8,8 @@ from fastapi import HTTPException
 import family_write_fence as fw
 
 PRIVATE_FIELD = "_sos_location_snapshot"
+PRE_SOS_WINDOW = timedelta(seconds=60)
+_pending_captures = set()
 logger = logging.getLogger(__name__)
 
 
@@ -80,7 +82,7 @@ async def save(db, actor_id, family_id, alert_id, member_id, captured_at, genera
         captured = instant(profile.get("coordinate_captured_at"))
         created = instant(alert.get("created_at"))
         if (not captured or captured != instant(captured_at) or not created
-                or not created <= captured <= datetime.now(timezone.utc)
+                or not created - PRE_SOS_WINDOW <= captured <= datetime.now(timezone.utc)
                 or not coordinates(profile.get("latitude"), profile.get("longitude"))):
             raise HTTPException(409, "No matching incident-time GPS fix")
         previous = instant((alert.get(PRIVATE_FIELD) or {}).get("captured_at"))
@@ -89,7 +91,11 @@ async def save(db, actor_id, family_id, alert_id, member_id, captured_at, genera
         result = await tx.members.update_one({
             "id": member_id, "family_group_id": family_id,
             "user_id": profile["user_id"], "location_sharing_enabled": True,
-            "location_consent_generation": generation,
+            # CAS the observed representation: legacy absence means zero but
+            # must not match a concurrent consent-generation replacement.
+            "location_consent_generation": (
+                generation if "location_consent_generation" in profile else {"$exists": False}
+            ),
             "coordinate_captured_at": profile["coordinate_captured_at"],
             "latitude": profile["latitude"], "longitude": profile["longitude"],
         }, {"$inc": {"_sos_snapshot_epoch": 1}})
@@ -124,7 +130,7 @@ async def expose(db, alert):
     end = instant(alert.get("resolved_at")) if alert.get("resolved") is True else datetime.now(timezone.utc)
     if (snapshot.get("incident_id") != alert.get("id")
             or snapshot.get("family_group_id") != alert.get("family_group_id")
-            or not captured or not created or not end or not created <= captured <= end
+            or not captured or not created or not end or not created - PRE_SOS_WINDOW <= captured <= end
             or not coordinates(snapshot.get("latitude"), snapshot.get("longitude"))):
         return view
     if not await db.users.find_one({
@@ -136,6 +142,34 @@ async def expose(db, alert):
                        snapshot.get("consent_generation")):
         view["emergency_location"] = snapshot
     return view
+
+
+async def capture_incident(db, actor_id, family_id, alert_id):
+    """Bounded best effort using existing server GPS; never acquires location."""
+    try:
+        async with asyncio.timeout(0.5):
+            alert = await db.alerts.find_one({
+                "id": alert_id, "family_group_id": family_id,
+                "type": "sos", "resolved": False,
+            })
+            if not alert:
+                return
+            profile = await subject_profile(db, alert)
+            if profile:
+                await save(db, actor_id, family_id, alert_id, profile["id"],
+                           profile.get("coordinate_captured_at"),
+                           profile.get("location_consent_generation", 0))
+    except (TimeoutError, HTTPException):
+        logger.info("SOS location snapshot deferred: incident or authority changed, or budget elapsed")
+    except Exception:
+        logger.warning("SOS location snapshot unavailable; SOS delivery preserved")
+
+
+def schedule_incident_capture(db, actor_id, family_id, alert_id):
+    """Independent task: a blocked snapshot must not gate SOS delivery."""
+    task = asyncio.create_task(capture_incident(db, actor_id, family_id, alert_id))
+    _pending_captures.add(task)
+    task.add_done_callback(_pending_captures.discard)
 
 
 async def capture_upload(db, actor_id, family_id, member_id, user_id, captured_at, generation):
@@ -150,7 +184,7 @@ async def capture_upload(db, actor_id, family_id, member_id, user_id, captured_a
             rows = await db.alerts.find({
                 "family_group_id": family_id, "type": "sos", "resolved": {"$ne": True},
                 "member_id": {"$in": [member_id, user_id]},
-                "created_at": {"$lte": captured_at},
+                "created_at": {"$lte": captured_at + PRE_SOS_WINDOW},
             }).to_list(2)
             if len(rows) == 1:
                 await save(db, actor_id, family_id, rows[0]["id"],

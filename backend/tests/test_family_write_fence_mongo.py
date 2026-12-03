@@ -25,6 +25,7 @@ from test_email_links_mongo_integration import (
 )
 from test_sos_history_transfer import history, alert_endpoints
 import family_write_fence as fw
+import sos_location_snapshot as sos_location
 
 
 async def dependent(s):
@@ -242,7 +243,7 @@ def sos_endpoint(db):
     node.decorator_list = []
     pushes, messages = AsyncMock(return_value=0), AsyncMock(return_value=[])
     jobs = set()
-    scope = {"db": db, "fw": fw, "BaseModel": BaseModel, "Field": Field,
+    scope = {"db": db, "fw": fw, "sos_location": sos_location, "BaseModel": BaseModel, "Field": Field,
              "Optional": Optional, "uuid": uuid, "field_serializer": field_serializer,
              "SOSRequest": SimpleNamespace,
              "Depends": lambda dep: None, "get_current_user": lambda: None,
@@ -272,6 +273,7 @@ async def test_sos_transaction_retry_delivers_once_after_commit(scenario, comman
         actor = await s.db.users.find_one({"id": "invitee"})
         result = await endpoint(SimpleNamespace(member_id=None, latitude=None, longitude=None), actor)
         await asyncio.gather(*list(jobs))
+        await asyncio.gather(*list(sos_location._pending_captures))
     finally:
         await s.mongo.admin.command({"configureFailPoint": "failCommand", "mode": "off"})
     assert result["ok"] is True

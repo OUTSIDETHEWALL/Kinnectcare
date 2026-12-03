@@ -625,9 +625,40 @@ describe('SOS location — real detail screen with offline responses', () => {
     expect(mockApiPost.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(2);
   });
 
-  it('does not backfill an incident from a pre-emergency shared position', async () => {
+  it('does not save a shared position older than the 60-second pre-SOS window', async () => {
     await mount();
     expect(mockApiPost.mock.calls.some(([path]) => path.includes('location-snapshot'))).toBe(false);
+  });
+
+  it.each([11, 60])('saves a %s-second pre-SOS fix without GPS claims and labels its resolved history honestly', async age => {
+    const capturedAt = new Date(Date.parse(incident.created_at) - age * 1000).toISOString();
+    members = [profile({ coordinate_captured_at: capturedAt, location_consent_generation: 0 })];
+    await mount();
+    expect(mockApiPost).toHaveBeenCalledWith('/alerts/sos-alert-001/location-snapshot', {
+      member_id: 'linked-profile', consent_generation: 0, captured_at: capturedAt,
+    }, expect.anything());
+    incident = { ...incident, resolved: true, resolved_at: new Date().toISOString(),
+      has_saved_emergency_location: true,
+      emergency_location: { ...saved(), captured_at: capturedAt, consent_generation: 0 } };
+    await advance(4000);
+    expect(lat()).toBe(51);
+    expect(text()).toContain('Last known location');
+    expect(text()).not.toContain('Location saved for this SOS');
+    expect(text()).toContain(capturedAt);
+    members = [profile({ latitude: 80, location_consent_generation: 0 })];
+    await advance(15000);
+    expect(lat()).toBe(51);
+  });
+
+  it('rejects a fix one millisecond outside the pre-SOS window for submission and history', async () => {
+    const capturedAt = new Date(Date.parse(incident.created_at) - 60001).toISOString();
+    members = [profile({ coordinate_captured_at: capturedAt })];
+    await mount();
+    expect(mockApiPost.mock.calls.some(([path]) => path.includes('location-snapshot'))).toBe(false);
+    incident = { ...incident, resolved: true, resolved_at: new Date().toISOString(),
+      has_saved_emergency_location: true, emergency_location: { ...saved(), captured_at: capturedAt } };
+    await advance(4000);
+    expect(lat()).toBeUndefined();
   });
 });
 

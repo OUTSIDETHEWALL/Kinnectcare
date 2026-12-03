@@ -55,3 +55,4 @@
 - [Account deletion boundary](account-deletion-boundary.md) — atomic cleanup does not cancel retained credentials, unfenced invitations or tokens captured before an await.
 - [Google billing ownership](google-billing-ownership.md) — approved RevenueCat approach preserves separate Stripe billing and backend-owned family access; activation and release remain separate approvals.
 - [Location delivery order](location-delivery-order.md) — deploy history retention before freshness-first clients; delivery acceptance does not close cold-background motion detection.
+- [SOS history location policy](sos-history-location-policy.md) — owner-approved 60-second pre-SOS window; retain real timestamps and label Last known location; never backfill resolved incidents.

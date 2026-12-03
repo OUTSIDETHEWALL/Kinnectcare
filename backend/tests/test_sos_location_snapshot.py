@@ -84,7 +84,7 @@ async def test_rejects_unassociated_or_unauthorized_location(incident, change):
     overrides = {}
     update = {}
     if change == "pre-incident":
-        update["coordinate_captured_at"] = captured - timedelta(minutes=1)
+        update["coordinate_captured_at"] = captured - timedelta(seconds=71)
         overrides["captured_at"] = update["coordinate_captured_at"]
     if change == "future":
         update["coordinate_captured_at"] = captured + timedelta(days=1)
@@ -242,3 +242,121 @@ async def test_optional_upload_capture_has_a_bounded_failure_budget(incident, mo
     await snapshots.capture_upload(db, "invitee", "solo", "self", "invitee", captured, 3)
     assert asyncio.get_running_loop().time() - started < 1.5
     assert snapshots.PRIVATE_FIELD not in await stored(db)
+
+
+@pytest.mark.asyncio
+async def test_december_3_stationary_incident_retains_11_second_legacy_fix_without_screen(incident):
+    db, created = incident
+    captured = created - timedelta(seconds=11, milliseconds=248)
+    await db.alerts.update_one({"id": "emergency"}, {"$set": {"created_at": created}})
+    await db.members.update_one({"id": "self"}, {
+        "$set": {"coordinate_captured_at": captured},
+        "$unset": {"location_consent_generation": ""},
+    })
+    await snapshots.capture_incident(db, "invitee", "solo", "emergency")
+    row = await stored(db)
+    assert snapshots.instant(row[snapshots.PRIVATE_FIELD]["captured_at"]) == captured
+    assert row[snapshots.PRIVATE_FIELD]["consent_generation"] == 0
+    assert "location_consent_generation" not in await db.members.find_one({"id": "self"})
+    actor = await db.users.find_one({"id": "invitee"})
+    result = await server.resolve_alert("emergency", actor)
+    assert result["alert"]["emergency_location"]["latitude"] == 12.5
+    await db.members.update_one({"id": "self"}, {"$set": {"latitude": 70, "longitude": 80}})
+    history = await sos_history.read_family_alerts(db, "invitee", "solo")
+    saved = next(r for r in history if r["id"] == "emergency")["emergency_location"]
+    assert snapshots.instant(saved["captured_at"]) == captured and saved["latitude"] == 12.5
+    assert await save(incident, generation=0, captured_at=captured) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age_ms,eligible", [(0, True), (11000, True), (60000, True), (60001, False)])
+async def test_recent_fix_window_is_inclusive_and_shared_by_save_and_projection(incident, age_ms, eligible):
+    db, created = incident
+    captured = created - timedelta(milliseconds=age_ms)
+    await db.alerts.update_one({"id": "emergency"}, {"$set": {"created_at": created}})
+    await db.members.update_one({"id": "self"}, {"$set": {"coordinate_captured_at": captured}})
+    if eligible:
+        assert await save(incident, captured_at=captured)
+        assert (await snapshots.expose(db, await stored(db)))["emergency_location"]["latitude"] == 12.5
+    else:
+        with pytest.raises(HTTPException):
+            await save(incident, captured_at=captured)
+        # Invalid retained evidence is hidden, not deleted or relabeled as valid.
+        await db.alerts.update_one({"id": "emergency"}, {"$set": {snapshots.PRIVATE_FIELD: {
+            "incident_id": "emergency", "family_group_id": "solo", "member_id": "self",
+            "user_id": "invitee", "consent_generation": 3, "captured_at": captured,
+            "latitude": 12.5, "longitude": 24.5,
+        }}})
+        assert "emergency_location" not in await snapshots.expose(db, await stored(db))
+        assert snapshots.PRIVATE_FIELD in await stored(db)
+
+
+@pytest.mark.asyncio
+async def test_late_accepted_recent_upload_can_capture_an_active_incident(incident):
+    db, created = incident
+    captured = created - timedelta(seconds=11)
+    await db.alerts.update_one({"id": "emergency"}, {"$set": {"created_at": created}})
+    await db.members.update_one({"id": "self"}, {"$set": {"coordinate_captured_at": captured}})
+    await snapshots.capture_upload(db, "invitee", "solo", "self", "invitee", captured, 3)
+    assert snapshots.PRIVATE_FIELD in await stored(db)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reenable", [False, True])
+async def test_missing_generation_cas_rejects_concurrent_consent_transition(incident, monkeypatch, reenable):
+    db, captured = incident
+    await db.members.update_one({"id": "self"}, {"$unset": {"location_consent_generation": ""}})
+    read, resume = asyncio.Event(), asyncio.Event()
+    original = snapshots.subject_profile
+    first = True
+    async def pause(*args):
+        nonlocal first
+        profile = await original(*args)
+        if first:
+            first = False
+            read.set()
+            await resume.wait()
+        return profile
+    monkeypatch.setattr(snapshots, "subject_profile", pause)
+    pending = asyncio.create_task(save(incident, generation=0))
+    await asyncio.wait_for(read.wait(), 3)
+    await db.members.update_one({"id": "self"}, {"$set": {
+        "location_consent_generation": 1, "location_sharing_enabled": reenable,
+    }})
+    resume.set()
+    with pytest.raises(HTTPException):
+        await pending
+    assert snapshots.PRIVATE_FIELD not in await stored(db)
+
+
+@pytest.mark.asyncio
+async def test_recent_capture_never_backfills_a_previously_resolved_incident(incident):
+    db, captured = incident
+    await db.alerts.update_one({"id": "emergency"}, {"$set": {
+        "resolved": True, "resolved_at": captured,
+    }})
+    await snapshots.capture_incident(db, "invitee", "solo", "emergency")
+    await snapshots.capture_upload(db, "invitee", "solo", "self", "invitee", captured, 3)
+    assert snapshots.PRIVATE_FIELD not in await stored(db)
+
+
+@pytest.mark.asyncio
+async def test_real_sos_endpoint_returns_and_pushes_when_snapshot_work_is_blocked(incident, monkeypatch):
+    from test_family_write_fence_mongo import sos_endpoint
+    from types import SimpleNamespace
+    db, _ = incident
+    entered = asyncio.Event()
+    async def blocked(*args):
+        entered.set()
+        await asyncio.Event().wait()
+    monkeypatch.setattr(snapshots, "save", blocked)
+    endpoint, pushes, _, jobs = sos_endpoint(db)
+    actor = await db.users.find_one({"id": "invitee"})
+    result = await asyncio.wait_for(endpoint(
+        SimpleNamespace(member_id=None, latitude=None, longitude=None), actor,
+    ), timeout=0.4)
+    assert result["ok"] is True
+    await asyncio.wait_for(asyncio.gather(*list(jobs)), timeout=0.4)
+    await asyncio.wait_for(entered.wait(), 0.4)
+    assert pushes.await_count == 2
+    await asyncio.wait_for(asyncio.gather(*list(snapshots._pending_captures)), timeout=1.5)
