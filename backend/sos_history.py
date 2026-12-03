@@ -7,6 +7,7 @@ These selectors are used inside the caller's transaction where available.
 from fastapi import HTTPException
 from pymongo.read_concern import ReadConcern
 import family_write_fence as fw
+import sos_location_snapshot
 
 
 async def verified_subjects(db, user_id, family_id=None):
@@ -179,6 +180,8 @@ async def read_family_alerts(db, actor_id, family_id):
     # membership changed before the alert operation finished: a snapshot
     # alone could still return data visible at request start.
     rows = await fw.transaction(db, read, read_concern=ReadConcern("snapshot"))
+    # Project optional GPS before the final account/family revalidation below.
+    rows = [await sos_location_snapshot.expose(db, row) for row in rows]
     sos_owners = {row.get("owner_id") for row in rows if row.get("type") == "sos"}
     identities = sos_owners | {actor_id}
     current = await db.users.find(
@@ -198,8 +201,9 @@ async def read_family_alerts(db, actor_id, family_id):
             "id": {"$in": legacy_ids}, "type": "sos", "family_group_id": family_id,
             "resolved": {"$ne": True},
         }, {"_id": 0}).to_list(len(legacy_ids))}
-    return [row if row.get("type") != "sos" or row.get("owner_id") in allowed else active[row["id"]]
-            for row in rows if row.get("type") != "sos" or row.get("owner_id") in allowed or row["id"] in active]
+    visible = [row if row.get("type") != "sos" or row.get("owner_id") in allowed else active[row["id"]]
+               for row in rows if row.get("type") != "sos" or row.get("owner_id") in allowed or row["id"] in active]
+    return visible
 
 
 async def acknowledge_in_family(db, actor_id, family_id, alert_id, *, complete_medication=None):

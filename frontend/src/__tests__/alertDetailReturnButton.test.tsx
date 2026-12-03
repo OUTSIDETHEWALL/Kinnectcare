@@ -147,6 +147,7 @@ import { Alert as RNAlert } from 'react-native';
 
 // REAL production component — not a copy.
 import AlertDetail from '../../app/alert/[id]';
+import type { Alert as ApiAlert } from '../api';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -164,10 +165,12 @@ function makeSosAlert(overrides: Record<string, unknown> = {}) {
     acknowledged: false,
     resolved: false,
     resolved_by_name: null,
-    resolved_at: null,
+    resolved_at: null as string | null,
     created_at: new Date(Date.now() - 60_000).toISOString(),
     latitude: 33.45,
     longitude: -112.07,
+    emergency_location: null as ApiAlert['emergency_location'],
+    has_saved_emergency_location: false,
     ...overrides,
   };
 }
@@ -253,6 +256,11 @@ describe('SOS location — real detail screen with offline responses', () => {
     const promise = new Promise<{ data: unknown }>(done => { resolve = done; });
     return { promise, resolve };
   };
+  const saved = () => ({
+    incident_id: 'sos-alert-001', family_group_id: 'family-001',
+    member_id: 'linked-profile', user_id: 'owner-account', consent_generation: 3,
+    latitude: 51, longitude: 42, captured_at: '2026-11-18T21:53:09Z',
+  });
 
   beforeEach(() => {
     incident = makeSosAlert({ member_id: 'owner-account', latitude: null, longitude: null,
@@ -283,7 +291,7 @@ describe('SOS location — real detail screen with offline responses', () => {
     expect(text()).toContain('Fresh location');
     await advance(35000);
     expect(text()).toContain('Last known location');
-    expect(mockApiPost).toHaveBeenCalledTimes(1);
+    expect(mockApiPost.mock.calls.filter(([path]) => path.includes('request-location-refresh'))).toHaveLength(1);
   });
 
   it.each(['missing', 'ambiguous', 'foreign', 'sharing off'])('does not expose or request a %s profile', async mode => {
@@ -495,16 +503,18 @@ describe('SOS location — real detail screen with offline responses', () => {
     expect(mockApiPost).not.toHaveBeenCalled();
   });
 
-  it('clears the shared fix and stops polling on remote resolution', async () => {
+  it('retains the saved incident fix on remote resolution without refreshing GPS', async () => {
     await mount();
     expect(lat()).toBe(20);
-    incident = { ...incident, resolved: true };
+    incident = { ...incident, resolved: true, resolved_at: new Date().toISOString(),
+      has_saved_emergency_location: true, emergency_location: saved() };
     await advance(4000);
     expect(find('sos-banner-resolved')).not.toBeNull();
-    expect(lat()).toBeUndefined();
-    const count = mockApiGet.mock.calls.length;
+    expect(lat()).toBe(51);
+    const count = mockApiPost.mock.calls.length;
     await advance(60_000);
-    expect(mockApiGet.mock.calls).toHaveLength(count);
+    expect(mockApiPost.mock.calls).toHaveLength(count);
+    expect(lat()).toBe(51);
   });
 
   it('preserves Call 911 and local resolution even if no location exists', async () => {
@@ -515,13 +525,14 @@ describe('SOS location — real detail screen with offline responses', () => {
     expect(Linking.openURL).toHaveBeenCalledWith('tel:911');
     await act(async () => find('sos-resolve')!.props.onPress());
     const buttons = (RNAlert.alert as jest.Mock).mock.calls[0][2];
-    mockApiPost.mockResolvedValueOnce({ data: { alert: { ...incident, resolved: true, acknowledged: true } } });
+    incident = { ...incident, resolved: true, acknowledged: true } as typeof incident;
+    mockApiPost.mockResolvedValueOnce({ data: { alert: incident } });
     await act(async () => buttons.find((b: { text: string }) => b.text === 'Resolve').onPress());
     expect(mockApiPost).toHaveBeenCalledWith('/alerts/sos-alert-001/resolve');
     expect(find('sos-banner-resolved')).not.toBeNull();
-    const count = mockApiGet.mock.calls.length;
+    const count = mockApiPost.mock.calls.length;
     await advance(60_000);
-    expect(mockApiGet.mock.calls).toHaveLength(count);
+    expect(mockApiPost.mock.calls).toHaveLength(count);
   });
 
   it('never substitutes device contact time for a missing GPS timestamp', async () => {
@@ -542,6 +553,81 @@ describe('SOS location — real detail screen with offline responses', () => {
     expect(lat()).toBe(38);
     expect(text()).toContain('Location attached to SOS');
     expect(text()).toContain('Capture time unavailable');
+  });
+
+  it('reopens resolved history using only the saved fix and actual capture timestamp', async () => {
+    incident = { ...incident, resolved: true, resolved_at: new Date().toISOString(),
+      has_saved_emergency_location: true, emergency_location: saved() };
+    await mount();
+    expect(lat()).toBe(51);
+    expect(text()).toContain('Location saved for this SOS');
+    expect(text()).toContain('2026-11-18T21:53:09Z');
+    members = [profile({ latitude: 70, coordinate_captured_at: new Date().toISOString() })];
+    await advance(30_000);
+    expect(lat()).toBe(51);
+    expect(mockApiPost).not.toHaveBeenCalled();
+  });
+
+  it('retains legacy attached history without fabricating a capture time', async () => {
+    incident = { ...incident, resolved: true, latitude: 38, longitude: 42 };
+    await mount();
+    expect(lat()).toBe(38);
+    expect(text()).toContain('Capture time unavailable');
+    expect(mockApiPost).not.toHaveBeenCalled();
+  });
+
+  it.each(['generation', 'subject', 'incident', 'family', 'after resolution'])(
+    'rejects a saved snapshot with mismatched %s', async mode => {
+      const snapshot = saved();
+      if (mode === 'generation') snapshot.consent_generation = 2;
+      if (mode === 'subject') snapshot.user_id = 'another-person';
+      if (mode === 'incident') snapshot.incident_id = 'another-emergency';
+      if (mode === 'family') snapshot.family_group_id = 'another-family';
+      if (mode === 'after resolution') snapshot.captured_at = '2026-11-18T21:53:11Z';
+      incident = { ...incident, resolved: true, resolved_at: new Date().toISOString(),
+        latitude: 38, longitude: 42, has_saved_emergency_location: true,
+        emergency_location: snapshot };
+      await mount();
+      expect(lat()).toBeUndefined();
+      expect(mockApiPost).not.toHaveBeenCalled();
+    },
+  );
+
+  it('revokes historical display after sharing is withdrawn without touching stored history', async () => {
+    incident = { ...incident, resolved: true, resolved_at: new Date().toISOString(),
+      has_saved_emergency_location: true, emergency_location: saved() };
+    await mount();
+    expect(lat()).toBe(51);
+    members = [profile({ location_sharing_enabled: false, location_consent_generation: 4 })];
+    await advance(15_000);
+    expect(lat()).toBeUndefined();
+    expect(mockApiPost).not.toHaveBeenCalled();
+    expect(incident.emergency_location).toEqual(saved());
+  });
+
+  it('persists a late fix by exact incident/member/time, retries failures, and never sends GPS claims', async () => {
+    members = [profile({ coordinate_captured_at: '2026-11-18T21:53:09Z' })];
+    mockApiPost.mockImplementation(async (path: string) => {
+      if (path.includes('location-snapshot')) throw new Error('offline');
+      return { data: { sent_to: 1 } };
+    });
+    await mount();
+    const endpoint = '/alerts/sos-alert-001/location-snapshot';
+    expect(mockApiPost).toHaveBeenCalledWith(endpoint, {
+      member_id: 'linked-profile', consent_generation: 3,
+      captured_at: '2026-11-18T21:53:09Z',
+    }, expect.anything());
+    expect(lat()).toBe(20); // Saving history cannot change the active map.
+    mockApiPost.mockResolvedValue({ data: { saved: true } });
+    await advance(4000);
+    expect(mockApiPost.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(2);
+    await advance(4000);
+    expect(mockApiPost.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(2);
+  });
+
+  it('does not backfill an incident from a pre-emergency shared position', async () => {
+    await mount();
+    expect(mockApiPost.mock.calls.some(([path]) => path.includes('location-snapshot'))).toBe(false);
   });
 });
 

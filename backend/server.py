@@ -62,6 +62,7 @@ import google_billing
 import google_billing_routes
 import family_group as fg
 import sos_history as sh
+import sos_location_snapshot as sos_location
 import account_deletion as account_cleanup
 import family_write_fence as fw
 import invitation_presentation
@@ -497,6 +498,23 @@ class ReminderMark(BaseModel):
     occurrence_id: Optional[str] = None
 
 
+class EmergencyLocation(BaseModel):
+    incident_id: str
+    family_group_id: str
+    member_id: str
+    user_id: str
+    consent_generation: int
+    latitude: float
+    longitude: float
+    captured_at: datetime
+
+
+class EmergencyLocationRequest(BaseModel):
+    member_id: str
+    captured_at: datetime
+    consent_generation: int = Field(strict=True, ge=0)
+
+
 class Alert(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     owner_id: str
@@ -510,6 +528,8 @@ class Alert(BaseModel):
     message: str
     latitude: Optional[float] = None
     longitude: Optional[float] = None
+    emergency_location: Optional[EmergencyLocation] = None
+    has_saved_emergency_location: bool = False
     acknowledged: bool = False
     # Build 50 — Explicit resolve fields for SOS incident-screen workflow.
     # `resolved` flag drives the ACTIVE/RESOLVED banner on the incident
@@ -3886,6 +3906,11 @@ async def update_member_location(member_id: str, data: LocationUpdate, current=D
         )
     except Exception as _e:
         pass
+    if write_accepted and not coord_suppressed and incoming_captured_at is not None:
+        await sos_location.capture_upload(
+            db, current["id"], current["family_group_id"], member_id,
+            doc.get("user_id"), incoming_captured_at, consent_generation,
+        )
     # Location may still be owner-assisted for the existing correction flow,
     # but only a device uploading for its own linked member establishes device
     # presence.  Presence telemetry must never affect the location response.
@@ -4255,6 +4280,8 @@ async def resolve_alert(alert_id: str, current=Depends(get_current_user)):
     )
     await fw.actor_in_family(db, current["id"], current["family_group_id"])
     if not changed:
+        doc = await sos_location.expose(db, doc)
+        await fw.actor_in_family(db, current["id"], current["family_group_id"])
         return {"ok": True, "alert": Alert(**doc).model_dump(mode="json"), "already_resolved": True}
     if doc.get("type") != "sos":
         # This fanout clears the active SOS banner; an ordinary alert must
@@ -4292,8 +4319,20 @@ async def resolve_alert(alert_id: str, current=Depends(get_current_user)):
     except Exception as e:
         logger.warning(f"alert_resolved push fanout failed for {alert_id}: {e}")
 
+    doc = await sos_location.expose(db, doc)
     await fw.actor_in_family(db, current["id"], current["family_group_id"])
     return {"ok": True, "alert": Alert(**doc).model_dump(mode="json")}
+
+
+@api_router.post("/alerts/{alert_id}/location-snapshot")
+async def save_emergency_location(
+    alert_id: str, data: EmergencyLocationRequest, current=Depends(get_current_user),
+):
+    saved = await sos_location.save(
+        db, current["id"], current["family_group_id"], alert_id,
+        data.member_id, data.captured_at, data.consent_generation,
+    )
+    return {"ok": True, "saved": saved}
 
 
 @api_router.delete("/alerts")

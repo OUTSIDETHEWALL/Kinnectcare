@@ -294,7 +294,8 @@ function ScopedAlertDetail({ id, familyId, memberPhoneParam }: {
         {hasCoords && (
           <View style={styles.mapCard} testID="sos-map-card">
             <Text style={styles.noCoordsTitle} testID="sos-location-source">
-              {fix ? (isFreshSosFix(fix, alert) ? 'Fresh location' : 'Last known location')
+              {resolved && fix ? 'Location saved for this SOS'
+                : fix ? (isFreshSosFix(fix, alert) ? 'Fresh location' : 'Last known location')
                 : 'Location attached to SOS'}
             </Text>
             <Text style={styles.trackingSecondary} testID="sos-location-captured">

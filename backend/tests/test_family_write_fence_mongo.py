@@ -250,7 +250,8 @@ def sos_endpoint(db):
              "push_to_family_group": pushes, "sms": SimpleNamespace(
                  send_sms_to_many=messages, mode=lambda: "mock", normalize_e164=lambda x: x),
              "asyncio": asyncio, "_BG_TASKS": jobs, "logger": logging.getLogger(__name__)}
-    exec(compile(ast.Module(body=[serialize, model, node], type_ignores=[]), str(path), "exec"), scope)
+    snapshot_model = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EmergencyLocation")
+    exec(compile(ast.Module(body=[serialize, snapshot_model, model, node], type_ignores=[]), str(path), "exec"), scope)
     return scope["trigger_sos"], pushes, messages, jobs
 
 
