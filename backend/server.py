@@ -6014,6 +6014,12 @@ async def trigger_sos(data: SOSRequest, current=Depends(get_current_user)):
     )
     alert.family_group_id = committed["family_group_id"]
 
+    # Retain eligible recent server-held evidence without waiting for GPS or
+    # a detail-screen visit. Snapshot work never gates the alert/push path.
+    sos_location.schedule_incident_capture(
+        db, current["id"], alert.family_group_id, alert.id,
+    )
+
     # Enhanced push: fan out to ALL users in the family group (every linked
     # family member receives the alert on their own devices).
     push_title = f"🆘 SOS — {member_name}"

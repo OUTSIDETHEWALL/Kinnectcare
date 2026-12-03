@@ -11,6 +11,14 @@ const WAIT_MS = 30_000;
 const REQUEST_MS = 5_000;
 const SEARCH_POLL_MS = 4_000;
 const ACTIVE_RECHECK_MS = 15_000;
+const PRE_SOS_WINDOW_MS = 60_000;
+
+export function isEligibleSosCapture(capturedAt: string | null, createdAt: string): boolean {
+  const captured = capturedAt ? Date.parse(capturedAt) : NaN;
+  const created = Date.parse(createdAt);
+  return Number.isFinite(captured) && Number.isFinite(created)
+    && captured >= created - PRE_SOS_WINDOW_MS && captured <= Date.now();
+}
 
 export function hasSosCoordinates(lat: unknown, lon: unknown): boolean {
   return typeof lat === 'number' && Number.isFinite(lat) && Math.abs(lat) <= 90
@@ -215,7 +223,7 @@ export function useSosDetailLocation(
               && saved.member_id === profile.id && saved.user_id === user
               && saved.consent_generation === generation
               && hasSosCoordinates(saved.latitude, saved.longitude)
-              && Number.isFinite(captured) && captured >= Date.parse(alert.created_at)
+              && isEligibleSosCapture(saved.captured_at, alert.created_at)
               && captured <= Date.parse(currentAlert.resolved_at || '');
             setState({
               fix: valid ? { latitude: saved.latitude, longitude: saved.longitude,
@@ -261,7 +269,7 @@ export function useSosDetailLocation(
             // Optional history persistence is independent of map selection and
             // emergency delivery. Submit identity/time, never client GPS claims.
             if (candidate?.capturedAt && timestamp !== null
-                && timestamp >= Date.parse(alert.created_at)) {
+                && isEligibleSosCapture(candidate.capturedAt, alert.created_at)) {
               const key = `${profile.id}:${generation}:${candidate.capturedAt}`;
               if (!savedFixes.current.has(key)) {
                 savedFixes.current.add(key);
