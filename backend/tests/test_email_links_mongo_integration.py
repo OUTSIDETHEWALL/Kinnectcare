@@ -190,6 +190,86 @@ async def join(scenario):
     return await scenario.http.post("/api/auth/email-link/join", json=scenario.payload)
 
 
+async def discovery_credential(s, *, existing=True):
+    """Synthetic device-bound proof; never calls email or a live database."""
+    token = "c" * 64
+    await s.db.email_links.insert_one({
+        "_id": links.digest(token), "challenge": links.digest(VERIFIER),
+        "email": s.invite["invitee_email"], "issued_user_id": "invitee" if existing else None,
+        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=15),
+        "used": False, "invite_token": None, "full_name": "", "create_family": False,
+    })
+    return {"token": token, "verifier": VERIFIER, "discover_invitations": True}
+
+
+@pytest.mark.asyncio
+async def test_real_verified_email_discovery_then_confirmed_transfer(scenario):
+    s = scenario
+    payload = await discovery_credential(s)
+    before = await snapshot(s.db)
+    preview = await s.http.post("/api/auth/email-link/verify", json=payload)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["needs_invitation_confirmation"]
+    assert await snapshot(s.db) == before
+    result = await s.http.post("/api/auth/email-link/verify", json={
+        **payload, "selected_invite_token": s.invite["token"],
+        "expected_family_id": "target", "previous_family_id": "solo", "confirmed": True,
+    })
+    assert result.status_code == 200, result.text
+    assert result.json()["invite_pending"] is False
+    assert (await s.db.users.find_one({"id": "invitee"}))["family_group_id"] == "target"
+    assert (await s.db.members.find_one({"id": "self"}))["location_sharing_enabled"] is False
+    for collection in fg.DATA_COLLECTIONS:
+        retained = await s.db[collection].find_one({"id": "unrelated-" + collection})
+        assert retained["family_group_id"] == "unrelated"
+    assert (await s.db.family_invites.find_one({"id": "invitation"}))["status"] == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_real_new_account_discovery_does_not_provision_before_confirmation(scenario):
+    s = scenario
+    await s.db.users.delete_one({"id": "invitee"})
+    await s.db.family_groups.delete_one({"id": "solo"})
+    for collection in fg.DATA_COLLECTIONS:
+        await s.db[collection].delete_many({"family_group_id": "solo"})
+    payload = await discovery_credential(s, existing=False)
+    groups = await s.db.family_groups.count_documents({})
+    preview = await s.http.post("/api/auth/email-link/verify", json=payload)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["needs_profile"]
+    assert await s.db.users.count_documents({"email": s.invite["invitee_email"]}) == 0
+    assert await s.db.family_groups.count_documents({}) == groups
+    result = await s.http.post("/api/auth/email-link/verify", json={
+        **payload, "full_name": "New Invitee", "selected_invite_token": s.invite["token"],
+        "expected_family_id": "target", "previous_family_id": None, "confirmed": True,
+    })
+    assert result.status_code == 200, result.text
+    assert await s.db.users.count_documents({"email": s.invite["invitee_email"]}) == 1
+    assert result.json()["user"]["family_group_id"] == "target"
+    assert await s.db.family_groups.count_documents({}) == groups
+
+
+@pytest.mark.asyncio
+async def test_real_discovery_confirmation_rolls_back_all_writes_on_failure(scenario, monkeypatch):
+    s = scenario
+    payload = await discovery_credential(s)
+    before = await snapshot(s.db)
+    original = links.join_verified
+
+    async def failed_join(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise RuntimeError("synthetic failure after membership mutation")
+
+    monkeypatch.setattr(links, "join_verified", failed_join)
+    result = await s.http.post("/api/auth/email-link/verify", json={
+        **payload, "selected_invite_token": s.invite["token"],
+        "expected_family_id": "target", "previous_family_id": "solo", "confirmed": True,
+    })
+    assert result.status_code == 500
+    assert await snapshot(s.db) == before
+    assert (await s.db.email_links.find_one({"_id": links.digest(payload["token"])}))["used"] is False
+
+
 @pytest.mark.asyncio
 async def test_real_concurrent_current_member_confirmation_preserves_later_role_edits(scenario):
     s = scenario

@@ -7595,14 +7595,15 @@ from fastapi.responses import HTMLResponse  # noqa: E402
 
 @app.get("/invite/{token}", response_class=HTMLResponse, include_in_schema=False)
 async def invite_landing_page(token: str):
-    """Show the explicit-choice invitation fallback without consuming the invite."""
+    """Open the Android invitation or store, with manual recovery and no joining."""
+    page = invitation_presentation.invite_landing_html(token)
     return HTMLResponse(
-        content=invitation_presentation.invite_landing_html(token),
+        content=page,
         status_code=200,
         headers={
             "Cache-Control": "no-store",
             "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy": invitation_presentation.invite_landing_csp(page),
         },
     )
 

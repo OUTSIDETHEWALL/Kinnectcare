@@ -59,6 +59,31 @@ class LinkVerify(BaseModel):
     verifier: str = Field(pattern=r"^[a-f0-9]{64}$")
     full_name: str = Field(default="", max_length=80)
     create_family: bool = False
+    # Opt-in keeps the previously published OTA compatible during rollout.
+    discover_invitations: bool = False
+    selected_invite_token: str | None = Field(default=None, max_length=128)
+    expected_family_id: str | None = None
+    previous_family_id: str | None = None
+    confirmed: bool = False
+    defer_invitations: bool = False
+
+
+async def incoming_invitations(db, email):
+    """Mailbox identity is supplied ONLY after device-bound proof succeeds."""
+    rows = await db.family_invites.find({
+        "invitee_email": email.strip().lower(), "status": "pending",
+        "expires_at": {"$gt": datetime.now(timezone.utc)},
+    }).to_list(None)
+    available = []
+    for row in rows:
+        try:
+            inv, group = await invitation(db, row["token"])
+        except HTTPException as error:
+            if error.status_code == 410:
+                continue
+            raise
+        available.append((inv, group))
+    return sorted(available, key=lambda pair: (pair[1].get("name", ""), pair[0]["id"]))
 
 
 class InviteConfirm(BaseModel):
@@ -352,7 +377,45 @@ def build_router(db, get_current_user, send_email, make_token, public_user):
             if rec.get("issued_user_id") and (not user or user["id"] != rec["issued_user_id"]):
                 raise HTTPException(410, "Your account changed. Request a fresh email link.")
             inv = target = None
-            if rec.get("invite_token"):
+            if data.discover_invitations:
+                available = await incoming_invitations(tx, rec["email"])
+                if data.selected_invite_token:
+                    # Re-read on every confirmation: a preview is not authority.
+                    inv, target = await invitation(tx, data.selected_invite_token)
+                    if inv["invitee_email"].strip().lower() != rec["email"].strip().lower():
+                        raise HTTPException(403, "This invitation is for a different email address.")
+                    if not data.confirmed:
+                        raise HTTPException(400, "Please confirm joining this family.")
+                    if target["id"] != data.expected_family_id:
+                        raise HTTPException(409, "The invitation changed. Review it again.")
+                    current_family = user.get("family_group_id") if user else None
+                    if current_family not in (data.previous_family_id, target["id"]):
+                        raise HTTPException(409, "Your family changed. Review this invitation again.")
+                elif available and not (user and data.defer_invitations):
+                    current_group = await tx.family_groups.find_one(
+                        {"id": user.get("family_group_id")}
+                    ) if user and user.get("family_group_id") else None
+                    # Do not consume the link, create an account/family, or join.
+                    return {
+                        "needs_invitation_confirmation": True,
+                        "needs_profile": not bool(user),
+                        "invited": True,
+                        "full_name": user.get("full_name", "") if user else rec.get("full_name", ""),
+                        "can_defer": bool(user),
+                        "previous_family_id": user.get("family_group_id") if user else None,
+                        "previous_family_name": (current_group or {}).get("name"),
+                        "invitations": [{
+                            "token": item["token"], "family_group_id": group["id"],
+                            "family_name": group.get("name") or "Your family",
+                            "inviter_name": item.get("inviter_name") or "Your family",
+                            "expires_at": item["expires_at"],
+                        } for item, group in available],
+                    }
+                elif rec.get("invite_token") and not (user and data.defer_invitations):
+                    # An explicitly opened inactive invitation must not silently
+                    # become independent-family creation.
+                    await invitation(tx, rec["invite_token"])
+            elif rec.get("invite_token"):
                 inv, target = await invitation(tx, rec["invite_token"], accepted_user=user["id"] if user else None)
             name = data.full_name.strip() or rec.get("full_name", "")
             if not user and (not name or (not inv and not (data.create_family or rec.get("create_family")))):
@@ -387,6 +450,10 @@ def build_router(db, get_current_user, send_email, make_token, public_user):
             # Existing-account transfers always require an authenticated,
             # explicit confirmation showing current and intended family.
             invite_pending = bool(inv and user.get("family_group_id") != target["id"])
+            if data.discover_invitations and inv and data.confirmed and invite_pending:
+                await join_verified(tx, user, inv, target)
+                membership_settled = True
+                invite_pending = False
             if inv and not invite_pending and not membership_settled:
                 await join_verified(tx, user, inv, target)
             consumed = await tx.email_links.update_one(
@@ -396,8 +463,10 @@ def build_router(db, get_current_user, send_email, make_token, public_user):
                 raise HTTPException(410, "This link was already used. Request a new email link.")
             return {"access_token": make_token(user["id"]), "token_type": "bearer",
                     "user": public_user(user), "invite_pending": invite_pending,
-                    "invite_token": rec.get("invite_token")}
+                    "invite_token": inv["token"] if inv else None}
 
+        if data.discover_invitations:
+            return await fw.transaction(db, transaction, timeout=fw.FAMILY_TRANSFER_TIMEOUT_SECONDS)
         return await fw.transaction(db, transaction)
 
     @router.post("/auth/email-link/join")

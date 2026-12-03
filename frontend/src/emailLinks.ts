@@ -70,7 +70,19 @@ export async function requestEmailLink(args: {
   });
 }
 
-export async function redeemEmailLink(token: string, state: string, profile?: { fullName: string; createFamily: boolean }) {
+export type InvitationConfirmation = {
+  selected_invite_token?: string;
+  expected_family_id?: string;
+  previous_family_id?: string | null;
+  confirmed?: boolean;
+  defer_invitations?: boolean;
+};
+
+export async function redeemEmailLink(
+  token: string, state: string,
+  profile?: { fullName: string; createFamily: boolean },
+  confirmation?: InvitationConfirmation,
+) {
   const pending = await load();
   const item = pending[state];
   if (!HEX.test(token) || !item || Date.now() - item.at > LIFETIME) {
@@ -79,6 +91,8 @@ export async function redeemEmailLink(token: string, state: string, profile?: { 
   const res = await api.post('/auth/email-link/verify', {
     token, verifier: item.verifier,
     full_name: profile?.fullName || '', create_family: !!profile?.createFamily,
+    discover_invitations: true,
+    ...confirmation,
   });
   // Keep the proof until the session has actually been saved. A new request
   // remains a safe recovery if the response was lost after server consumption.
