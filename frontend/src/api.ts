@@ -397,6 +397,17 @@ export type Alert = {
   message: string;
   latitude?: number;
   longitude?: number;
+  emergency_location?: {
+    incident_id: string;
+    family_group_id: string;
+    member_id: string;
+    user_id: string;
+    consent_generation: number;
+    latitude: number;
+    longitude: number;
+    captured_at: string;
+  } | null;
+  has_saved_emergency_location?: boolean;
   acknowledged: boolean;
   // Build 28 — Phone number of the alert's member, included so the alerts
   // list can render a direct "Call" button without a second member fetch.

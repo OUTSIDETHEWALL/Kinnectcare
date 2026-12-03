@@ -53,7 +53,7 @@ export function isFreshSosFix(fix: SharedFix, alert: FamilyAlert): boolean {
   return captured >= Date.parse(alert.created_at) && Date.now() - captured <= WAIT_MS;
 }
 
-type State = { fix: SharedFix | null; phone: string | null; waiting: boolean; allowAttached: boolean };
+type State = { fix: SharedFix | null; phone: string | null; waiting: boolean; allowAttached: boolean; historical?: boolean };
 const EMPTY: State = { fix: null, phone: null, waiting: false, allowAttached: false };
 
 type Consent = {
@@ -89,13 +89,16 @@ export function useSosDetailLocation(
   const linkChanged = useRef(false);
   const refreshRequested = useRef(false);
   const initialAlertUsed = useRef(false);
+  const lastReadMode = useRef<boolean | null>(null);
+  const savedFixes = useRef(new Set<string>());
 
   useEffect(() => {
-    if (!focused || !incident || incident.resolved) {
+    if (!focused || !incident) {
       setState(EMPTY);
       return;
     }
     const alert = incident;
+    const historical = alert.resolved === true;
     let stopRun: (() => void) | undefined;
     let latestPoint: { id: string; generation: number; fix: SharedFix; watermark: number } | undefined;
 
@@ -114,7 +117,7 @@ export function useSosDetailLocation(
         clearTimeout(lease);
         clearTimeout(wait);
       };
-      setState({ ...EMPTY, waiting: !refreshRequested.current });
+      setState({ ...EMPTY, historical, waiting: !historical && !refreshRequested.current });
       const wait = setTimeout(() => {
         if (current()) setState(s => ({ ...s, waiting: false }));
       }, WAIT_MS);
@@ -122,7 +125,7 @@ export function useSosDetailLocation(
       const clearLocation = (phone: string | null = null) => {
         best = null;
         clearTimeout(lease);
-        setState({ ...EMPTY, phone });
+        setState({ ...EMPTY, historical, phone });
       };
 
       const requestFix = async (profile: FamilyProfile, grant: Consent) => {
@@ -153,6 +156,7 @@ export function useSosDetailLocation(
 
       const read = async (initial: boolean) => {
         let checkingAlert = !initial;
+        let currentAlert = alert;
         try {
           // The first read follows the scoped alert load. Subsequent reads
           // also check remote resolution/visibility before accepting a point.
@@ -162,12 +166,13 @@ export function useSosDetailLocation(
             const latest = data.find(a => a.id === alert.id && a.type === 'sos'
               && a.family_group_id === alert.family_group_id
               && a.owner_id === alert.owner_id && a.member_id === alert.member_id);
-            if (!latest || latest.resolved) {
+            if (!latest || !!latest.resolved !== historical) {
               stopRun?.();
               setState(EMPTY);
               onIncidentEnded(latest ?? null);
               return;
             }
+            currentAlert = latest;
             checkingAlert = false;
           }
           const result = await api.get<FamilyProfile[]>('/members', options);
@@ -200,6 +205,28 @@ export function useSosDetailLocation(
           consent.current = grant;
           if (denied) {
             clearLocation(phone);
+          } else if (historical) {
+            // Authorization-only member read: never use its current GPS, ask
+            // for fresh GPS, or change a resolved incident's saved position.
+            const saved = currentAlert.emergency_location;
+            const captured = saved?.captured_at ? Date.parse(saved.captured_at) : NaN;
+            const valid = !!saved && saved.incident_id === alert.id
+              && saved.family_group_id === alert.family_group_id
+              && saved.member_id === profile.id && saved.user_id === user
+              && saved.consent_generation === generation
+              && hasSosCoordinates(saved.latitude, saved.longitude)
+              && Number.isFinite(captured) && captured >= Date.parse(alert.created_at)
+              && captured <= Date.parse(currentAlert.resolved_at || '');
+            setState({
+              fix: valid ? { latitude: saved.latitude, longitude: saved.longitude,
+                capturedAt: saved.captured_at, accuracy: null, address: null } : null,
+              phone, historical: true, waiting: false,
+              allowAttached: grant.allowAttached && !currentAlert.has_saved_emergency_location,
+            });
+            clearTimeout(lease);
+            lease = setTimeout(() => {
+              if (current()) clearLocation(phone);
+            }, ACTIVE_RECHECK_MS + REQUEST_MS * 2);
           } else {
             if (prior && prior.generation !== generation) best = null;
             const candidate = fixFrom(profile);
@@ -218,7 +245,7 @@ export function useSosDetailLocation(
             const eligible = Date.now() < deadline;
             const fix = best;
             setState(s => ({
-              fix, phone, allowAttached: grant.allowAttached,
+              fix, phone, historical: false, allowAttached: grant.allowAttached,
               waiting: !fix && s.waiting && eligible,
             }));
             // A previously authorized map is not kept indefinitely if an
@@ -230,6 +257,19 @@ export function useSosDetailLocation(
             if (eligible && !refreshRequested.current) {
               refreshRequested.current = true;
               void requestFix(profile, grant);
+            }
+            // Optional history persistence is independent of map selection and
+            // emergency delivery. Submit identity/time, never client GPS claims.
+            if (candidate?.capturedAt && timestamp !== null
+                && timestamp >= Date.parse(alert.created_at)) {
+              const key = `${profile.id}:${generation}:${candidate.capturedAt}`;
+              if (!savedFixes.current.has(key)) {
+                savedFixes.current.add(key);
+                void api.post(`/alerts/${encodeURIComponent(alert.id)}/location-snapshot`, {
+                  member_id: profile.id, consent_generation: generation,
+                  captured_at: candidate.capturedAt,
+                }, options).catch(() => { savedFixes.current.delete(key); });
+              }
             }
           }
         } catch (error: any) {
@@ -244,13 +284,14 @@ export function useSosDetailLocation(
           if (current()) {
             // One fresh request per screen visit. Keep only a low-frequency
             // authority/resolution check after the bounded fresh-fix window.
-            const delay = Date.now() < deadline ? SEARCH_POLL_MS : ACTIVE_RECHECK_MS;
+            const delay = !historical && Date.now() < deadline ? SEARCH_POLL_MS : ACTIVE_RECHECK_MS;
             poll = setTimeout(() => { void read(false); }, delay);
           }
         }
       };
-      const justLoaded = !initialAlertUsed.current;
+      const justLoaded = !initialAlertUsed.current || lastReadMode.current !== historical;
       initialAlertUsed.current = true;
+      lastReadMode.current = historical;
       void read(justLoaded);
     };
 
@@ -270,5 +311,6 @@ export function useSosDetailLocation(
     return () => { stopRun?.(); sub.remove(); };
   }, [focused, incident, onIncidentEnded]);
 
-  return focused && incident && !incident.resolved ? state : EMPTY;
+  // Do not render a previous active live fix for even one resolved render.
+  return focused && incident && !!state.historical === !!incident.resolved ? state : EMPTY;
 }
