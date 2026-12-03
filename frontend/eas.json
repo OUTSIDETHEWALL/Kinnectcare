@@ -110,9 +110,10 @@
         "buildType": "app-bundle"
       },
       "env": {
-        "KINNSHIP_DIAGNOSTIC_BUILD": "83",
-        "EXPO_PUBLIC_GOOGLE_BILLING_ENABLED": "false",
-        "EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED": "false",
+        "KINNSHIP_DIAGNOSTIC_BUILD": "84",
+        "EXPO_PUBLIC_GOOGLE_BILLING_ENABLED": "true",
+        "EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED": "true",
+        "EXPO_PUBLIC_REVENUECAT_ANDROID_API_KEY": "goog_BqDDgddnjqcmwwIybiVnXnABGIp",
         "EXPO_PUBLIC_BACKEND_URL": "https://kinnectcare-production.up.railway.app",
         "EXPO_PUBLIC_GOOGLE_MAPS_API_KEY": "AIzaSyBeIZ4yanf7KrSzOaGpGoqsoBWbnyBsc_I"
       }
