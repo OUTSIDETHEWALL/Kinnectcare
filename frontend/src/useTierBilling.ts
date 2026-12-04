@@ -56,7 +56,9 @@ export function useTierBilling(status?: TierBillingStatus) {
   }
   return {
     options, busy, error,
-    purchase: (id: string) => run(account => purchaseGoogleTierPlan(id, account, () => current.current)),
+    purchase: (id: string) => run(account => purchaseGoogleTierPlan(
+      id, account, () => current.current, options.find(option => option.id === id)?.checkoutQuote,
+    )),
     restore: () => run(account => restoreGooglePurchases(account, () => current.current)),
   };
 }

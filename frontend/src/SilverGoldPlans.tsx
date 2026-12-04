@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { Colors } from './theme';
 import { annualSavingsPercent } from './tierPricing';
+import type { TierCheckoutQuote } from './googleTierTerms';
 
 export type TierPlanOption = {
   id: string;
@@ -19,6 +20,7 @@ export type TierPlanOption = {
   amount?: number;
   currencyCode?: string;
   trialDisclosure?: string;
+  checkoutQuote?: TierCheckoutQuote;
 };
 
 type SilverGoldPlansProps = {

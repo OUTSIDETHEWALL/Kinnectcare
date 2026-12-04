@@ -4,6 +4,8 @@ import { NativeModules, Platform, TurboModuleRegistry } from 'react-native';
 import { api, BillingStatus } from './api';
 import type { PurchasesPackage } from 'react-native-purchases';
 import type { TierBillingStatus } from './tierBilling';
+import { googleTierTerms, requireSameTierQuote } from './googleTierTerms';
+import type { TierCheckoutQuote } from './googleTierTerms';
 
 type Binding = {
   user_id: string;
@@ -159,20 +161,22 @@ export function loadGoogleTierPlans(userId: string, current: () => string | unde
     const { Purchases, binding, check } = await bind(userId, current);
     const offerings = await Purchases.getOfferings();
     check();
-    return tierPackages(binding, offerings).map(p => ({
+    return tierPackages(binding, offerings).map(p => {
+      const terms = googleTierTerms(p.selected.product, p.period);
+      return {
       id: p.package_id, tier: p.tier, period: p.period,
       price: p.selected.product.priceString,
       amount: p.selected.product.price,
       currencyCode: p.selected.product.currencyCode,
-      // Do not promise trial eligibility from introPrice alone. Google checkout
-      // confirms the exact account's eligible offer and renewal terms.
-      trialDisclosure: 'Any eligible trial and renewal terms are confirmed by Google Play before you subscribe.',
-    }));
+      checkoutQuote: terms.quote, trialDisclosure: terms.trialDisclosure,
+      };
+    });
   });
 }
 
 export function purchaseGoogleTierPlan(
   packageId: string, userId: string, current: () => string | undefined,
+  displayedQuote?: TierCheckoutQuote,
 ) {
   return exclusive(async () => {
     const { Purchases, binding, check } = await bind(userId, current);
@@ -184,7 +188,20 @@ export function purchaseGoogleTierPlan(
     check();
     const selected = tierPackages(binding, offerings).find(p => p.package_id === packageId);
     if (!selected) throw new Error('The selected plan changed. Reopen your plan screen.');
-    await Purchases.purchasePackage(selected.selected);
+    const terms = googleTierTerms(selected.selected.product, selected.period);
+    requireSameTierQuote(displayedQuote, terms.quote);
+    // This SDK signal can only DENY a new purchase, never grant family access.
+    // It covers an approved store purchase whose backend reconciliation failed.
+    await Purchases.invalidateCustomerInfoCache();
+    check();
+    const customer = await Purchases.getCustomerInfo();
+    check();
+    if (!Array.isArray(customer.activeSubscriptions) || customer.activeSubscriptions.length) {
+      throw new Error('An existing purchase needs verification. Restore or refresh your subscription before purchasing again.');
+    }
+    // Explicit offer tokens prevent an unrelated longer promotion being selected
+    // automatically. Play remains authoritative; never retry as a paid base plan.
+    await Purchases.purchaseSubscriptionOption(terms.option);
     check();
     const response = await api.post<BillingStatus>('/billing/google/reconcile', {});
     check();

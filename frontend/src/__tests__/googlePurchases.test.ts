@@ -1,4 +1,5 @@
 // Real controller under a mocked native/store boundary; never hits live billing.
+import { tierStoreProduct, addTrial } from './fixtures/googleTierStore';
 const mockPost = jest.fn();
 const mockSDK = {
   configure: jest.fn(),
@@ -8,6 +9,8 @@ const mockSDK = {
   logIn: jest.fn(),
   getOfferings: jest.fn(),
   purchasePackage: jest.fn(),
+  purchaseSubscriptionOption: jest.fn(),
+  invalidateCustomerInfoCache: jest.fn(),
   restorePurchases: jest.fn(),
   getCustomerInfo: jest.fn(),
   syncPurchasesForResult: jest.fn(),
@@ -33,6 +36,8 @@ function tierCatalog(canPurchase = true) {
     (['month', 'year'] as const).map(period => ({
       identifier: `${tier}_${period}`,
       product: {
+        ...tierStoreProduct(`synthetic_${tier}:${period}`, period,
+          tier === 'silver' ? (period === 'month' ? 4.99 : 49.99) : (period === 'month' ? 9.99 : 99.99)),
         identifier: `synthetic_${tier}:${period}`, priceString: `${tier}-${period}-localized`,
         price: tier === 'silver' ? (period === 'month' ? 4.99 : 49.99) : (period === 'month' ? 9.99 : 99.99),
         currencyCode: 'USD',
@@ -67,7 +72,9 @@ beforeEach(() => {
   mockSDK.getOfferings.mockResolvedValue({ current: { availablePackages: [monthly, annual] } });
   mockSDK.getAppUserID.mockResolvedValue(binding.app_user_id);
   mockSDK.purchasePackage.mockResolvedValue({ customerInfo: { entitlements: { active: { untrusted: {} } } } });
-  mockSDK.getCustomerInfo.mockResolvedValue({});
+  mockSDK.getCustomerInfo.mockResolvedValue({ activeSubscriptions: [] });
+  mockSDK.purchaseSubscriptionOption.mockResolvedValue({});
+  mockSDK.invalidateCustomerInfoCache.mockResolvedValue(undefined);
   mockSDK.syncPurchasesForResult.mockResolvedValue({});
   mockSDK.restorePurchases.mockResolvedValue({});
   subject = require('../googlePurchases');
@@ -104,10 +111,62 @@ test('tier plans use the explicitly mapped offering and localized SDK prices, no
 
 test('tier purchase rebinds and revalidates the exact package, then returns only backend verification', async () => {
   const packages = tierCatalog();
-  const result = await subject.purchaseGoogleTierPlan('gold_year', 'buyer', () => 'buyer');
-  expect(mockSDK.purchasePackage).toHaveBeenCalledWith(packages[3]);
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  const result = await subject.purchaseGoogleTierPlan('gold_year', 'buyer', () => 'buyer', displayed[3].checkoutQuote);
+  expect(mockSDK.purchaseSubscriptionOption).toHaveBeenCalledWith(packages[3].product.subscriptionOptions[0]);
+  expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
   expect(result).toEqual(backendStatus);
   expect(mockPost).toHaveBeenLastCalledWith('/billing/google/reconcile', {});
+});
+
+test('eligible standard trial is purchased explicitly rather than the longest available promotion', async () => {
+  const packages = tierCatalog();
+  addTrial(packages[0].product, 'P30D', 'chris30');
+  const expected = addTrial(packages[0].product);
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  await subject.purchaseGoogleTierPlan('silver_month', 'buyer', () => 'buyer', displayed[0].checkoutQuote);
+  expect(mockSDK.purchaseSubscriptionOption).toHaveBeenCalledWith(expected);
+  expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
+});
+
+test('lost trial eligibility between display and checkout never silently becomes a paid purchase', async () => {
+  const packages = tierCatalog();
+  addTrial(packages[0].product);
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  packages[0].product.subscriptionOptions.pop();
+  await expect(subject.purchaseGoogleTierPlan('silver_month', 'buyer', () => 'buyer', displayed[0].checkoutQuote))
+    .rejects.toThrow('terms changed');
+  expect(mockSDK.purchaseSubscriptionOption).not.toHaveBeenCalled();
+});
+
+test('a store purchase awaiting backend verification cannot be duplicated', async () => {
+  tierCatalog();
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  mockSDK.getCustomerInfo.mockResolvedValueOnce({ activeSubscriptions: ['synthetic_silver:month'] });
+  await expect(subject.purchaseGoogleTierPlan('silver_month', 'buyer', () => 'buyer', displayed[0].checkoutQuote))
+    .rejects.toThrow('existing purchase');
+  expect(mockSDK.purchaseSubscriptionOption).not.toHaveBeenCalled();
+});
+
+test('network failure while checking existing purchases never starts another charge', async () => {
+  tierCatalog();
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  mockSDK.getCustomerInfo.mockRejectedValueOnce(new Error('offline'));
+  await expect(subject.purchaseGoogleTierPlan('silver_month', 'buyer', () => 'buyer', displayed[0].checkoutQuote))
+    .rejects.toThrow('offline');
+  expect(mockSDK.purchaseSubscriptionOption).not.toHaveBeenCalled();
+});
+
+test('Google rejecting an explicit trial never retries as a paid base plan', async () => {
+  const packages = tierCatalog();
+  addTrial(packages[0].product);
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  mockSDK.purchaseSubscriptionOption.mockRejectedValueOnce(new Error('offer unavailable'));
+  await expect(subject.purchaseGoogleTierPlan('silver_month', 'buyer', () => 'buyer', displayed[0].checkoutQuote))
+    .rejects.toThrow('offer unavailable');
+  expect(mockSDK.purchaseSubscriptionOption).toHaveBeenCalledTimes(1);
+  expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
+  expect(mockPost.mock.calls.filter(c => c[0].endsWith('reconcile'))).toHaveLength(0);
 });
 
 test('existing paid-tier replacement is disabled until store behavior is verified', async () => {
