@@ -508,6 +508,10 @@ class EmergencyLocation(BaseModel):
     longitude: float
     captured_at: datetime
 
+    @field_serializer("captured_at", when_used="json")
+    def _ser_captured_at(self, v: datetime) -> str:
+        return _to_utc_iso(v)
+
 
 class EmergencyLocationRequest(BaseModel):
     member_id: str
