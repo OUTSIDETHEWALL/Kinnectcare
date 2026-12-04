@@ -63,6 +63,7 @@ import google_billing_routes
 import family_group as fg
 import sos_history as sh
 import sos_location_snapshot as sos_location
+import sos_emergency_refresh
 import account_deletion as account_cleanup
 import family_write_fence as fw
 import invitation_presentation
@@ -507,6 +508,10 @@ class EmergencyLocation(BaseModel):
     latitude: float
     longitude: float
     captured_at: datetime
+
+    @field_serializer("captured_at", when_used="json")
+    def _ser_captured_at(self, v: datetime) -> str:
+        return _to_utc_iso(v)
 
 
 class EmergencyLocationRequest(BaseModel):
@@ -6674,7 +6679,10 @@ async def _authenticate_location_refresh(
 
 
 @api_router.post("/members/{member_id}/request-location-refresh")
-async def request_location_refresh(member_id: str, current=Depends(_authenticate_location_refresh)):
+async def request_location_refresh(
+    member_id: str, current=Depends(_authenticate_location_refresh),
+    sos_alert_id: Optional[str] = None,
+):
     """v1.3.0 — sends a silent data push to the target member's device
     asking it to upload a fresh GPS fix.  This bypasses Android Doze /
     Samsung One UI App-Standby throttling on the location task because
@@ -6722,6 +6730,24 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
         )
         return {"ok": True, "skipped": skipped, "request_id": request_id}
 
+    emergency = None
+    if sos_alert_id is not None:
+        emergency = await sos_emergency_refresh.reserve(
+            db, caller_id, family_id, sos_alert_id, member_id,
+        )
+        if emergency.get("skipped"):
+            trace["push_skipped_reason"] = emergency["skipped"]
+            logger.info(
+                f"[refresh-pipeline] STAGE=push_skipped reason={emergency['skipped']} "
+                f"request_id={request_id} alert_id={sos_alert_id}"
+            )
+            return {"ok": True, "request_id": request_id, **emergency}
+        trace["sos_alert_id"] = sos_alert_id
+        logger.info(
+            f"[refresh-pipeline] STAGE=emergency_reserved request_id={request_id} "
+            f"alert_id={sos_alert_id}"
+        )
+
     import time as _t
     now = _t.time()
     last = _REFRESH_PUSH_THROTTLE.get(member_id, 0)
@@ -6745,7 +6771,7 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
     # the actual GPS timestamp so the user knows when to expect
     # the update.
     REFRESH_THROTTLE_S = 300  # 5 minutes
-    if (now - last) < REFRESH_THROTTLE_S:
+    if emergency is None and (now - last) < REFRESH_THROTTLE_S:
         trace["push_skipped_reason"] = "throttled"
         logger.info(
             f"[refresh-pipeline] STAGE=push_skipped reason=throttled "
@@ -6758,7 +6784,8 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
             "retry_in_s": int(REFRESH_THROTTLE_S - (now - last)),
             "request_id": request_id,
         }
-    _REFRESH_PUSH_THROTTLE[member_id] = now
+    if emergency is None:
+        _REFRESH_PUSH_THROTTLE[member_id] = now
     if not tokens:
         trace["push_skipped_reason"] = "no_tokens"
         logger.info(
@@ -6771,6 +6798,7 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
     # notification handler receives a background data event instead of
     # rendering a visible banner.  Frontend push.ts catches data.type
     # === 'request_location_refresh' and fires refreshLocationIfStale.
+    sent_to = len(tokens)  # Preserve ordinary-refresh response compatibility.
     try:
         logger.info(
             f"[refresh-pipeline] STAGE=push_sending "
@@ -6778,39 +6806,63 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
         )
         send_started_at = datetime.now(timezone.utc)
         import deletion_delivery as dd
-        send_result = await dd.run(db, lambda: send_expo_push_with_tickets(
-            tokens=tokens,
-            title="",
-            body="",
-            data={
-                "type": "request_location_refresh",
-                "member_id": member_id,
-                "_contentAvailable": True,   # iOS silent push hint
-                # v1.3.2 — use the dedicated IMPORTANCE_MIN channel
-                # registered by the frontend.  Channel name bumped to
-                # `silent_v2` to force Android to re-create the channel
-                # at the lowest possible importance on devices that had
-                # the old `silent` channel cached at a higher level.
-                "channelId": "silent_v2",
-                "_sentAt": now,
-                "_requestId": request_id,
-                "_source_tag": "refresh",
-            },
-            sound="",
-            # Recovery pushes must be high priority. Android may defer a
-            # normal-priority data message indefinitely while the app is in
-            # Doze/App Standby — exactly when this recovery path is needed.
-            #
-            # The historical reason for using normal priority was a transient
-            # blank "K" notification on some OEMs. expo_push.py now prevents
-            # that at the FCM protocol boundary: data-only messages omit
-            # title, body, and top-level channelId, so there is no notification
-            # payload for Android to render even when priority is high.
-            priority="high",
-        ), user_ids=[caller_id, target_user_id], data={"member_id": member_id}, operation_key=f"refresh:{request_id}")
+        async def send_refresh():
+            fresh_tokens = tokens
+            if emergency is not None:
+                try:
+                    async with asyncio.timeout(5):
+                        user_id, fresh_tokens, denied = await _refresh_authority(
+                            member_id, caller_id, family_id,
+                        )
+                        if (denied or user_id != emergency["user_id"]
+                                or not await sos_emergency_refresh.validate(
+                                    db, caller_id, family_id, emergency,
+                                )):
+                            return None
+                except (Exception, asyncio.CancelledError) as error:
+                    # No provider operation has been invoked. Return normally so
+                    # deletion_delivery settles this proved-unsent reservation.
+                    # NEVER extend this catch around the provider await below:
+                    # interrupted/unknown provider calls must remain fail-closed.
+                    trace["push_skipped_reason"] = "emergency_pretransport_unavailable"
+                    logger.info(
+                        f"[refresh-pipeline] STAGE=push_skipped "
+                        f"reason=emergency_pretransport_unavailable "
+                        f"error={type(error).__name__} request_id={request_id}"
+                    )
+                    return None
+            return await send_expo_push_with_tickets(
+                tokens=fresh_tokens,
+                title="",
+                body="",
+                data={
+                    "type": "request_location_refresh",
+                    "member_id": member_id,
+                    "_contentAvailable": True,   # iOS silent push hint
+                    # Existing data-only transport; no channel recreation.
+                    "channelId": "silent_v2",
+                    "_sentAt": now,
+                    "_requestId": request_id,
+                    "_source_tag": "sos_gps_refresh" if emergency is not None else "refresh",
+                },
+                sound="",
+                # Keep recovery high-priority and strictly data-only. The
+                # sender strips notification fields at the FCM boundary.
+                priority="high",
+            )
+        send_result = await dd.run(
+            db, send_refresh, user_ids=[caller_id, target_user_id],
+            data={"member_id": member_id}, operation_key=f"refresh:{request_id}",
+        )
         if send_result is None:
-            trace["push_skipped_reason"] = "account_changed_or_delivery_active"
+            trace["push_skipped_reason"] = (
+                trace.get("push_skipped_reason") or "account_changed_or_delivery_active"
+            )
             return {"ok": True, "sent_to": 0, "request_id": request_id, "skipped": trace["push_skipped_reason"]}
+        if emergency is not None:
+            # Count refreshed, filtered recipients at actual HTTP submission,
+            # not intended tokens, provider acceptance or handset receipt.
+            sent_to = send_result.get("attempted_token_count", 0)
         tickets = [
             {
                 **_relay_diagnostic_fields(ticket),
@@ -6841,6 +6893,7 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
             "data_only": True,
             "channel_in_data": "silent_v2",
             "token_count": send_result.get("valid_token_count", 0),
+            "attempted_token_count": send_result.get("attempted_token_count", 0),
             "tickets": tickets,
             "transport_status": send_result.get("transport_status"),
             "transport_http_status": send_result.get("http_status"),
@@ -6876,13 +6929,18 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
         trace["push_sent_at"] = int(_t.time() * 1000)
         logger.info(
             f"[refresh-pipeline] STAGE=push_sent "
-            f"request_id={request_id} tokens={len(tokens)} "
+            f"request_id={request_id} tokens={sent_to} "
             f"transport={send_result.get('transport_status')} tickets={len(ticket_ids)}"
         )
     except Exception:
         logger.warning(f"[refresh-pipeline] STAGE=push_error request_id={request_id}")
         trace["push_skipped_reason"] = "push_error"
-    return {"ok": True, "sent_to": len(tokens), "request_id": request_id}
+        if emergency is not None:
+            # An authority change, expired lease or failed transport is not
+            # evidence of a GPS wake. Preserve legacy normal-refresh behavior.
+            return {"ok": True, "sent_to": 0, "request_id": request_id,
+                    "skipped": "emergency_unavailable"}
+    return {"ok": True, "sent_to": sent_to, "request_id": request_id}
 
 
 # ========== Diagnostics ==========

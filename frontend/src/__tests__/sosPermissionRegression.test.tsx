@@ -251,6 +251,18 @@ describe('SOS remains usable after permission startup changes', () => {
     expectConfirmation();
   });
 
+  it('a failed native GPS boost cannot cancel the already accepted SOS', async () => {
+    boost.mockImplementation(async () => {
+      expect(post).toHaveBeenCalledTimes(1);
+      throw new Error('synthetic native acquisition unavailable');
+    });
+    await send();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(boost).toHaveBeenCalledTimes(1);
+    expectConfirmation();
+    expect(openDialer).not.toHaveBeenCalled();
+  });
+
   it('dialer rejection preserves accepted SOS and gives independent manual-call guidance', async () => {
     openDialer.mockRejectedValue(new Error('no dialer'));
     await send();

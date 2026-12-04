@@ -76,6 +76,47 @@ async def test_capture_resolution_reload_and_later_movement_keep_exact_incident(
 
 
 @pytest.mark.asyncio
+async def test_pre_sos_snapshot_round_trip_resolution_and_history_serialize_utc(incident):
+    db, now = incident
+    captured = now - timedelta(seconds=20)
+    await db.members.update_one({"id": "self"}, {"$set": {
+        "coordinate_captured_at": captured, "location_consent_generation": 0,
+    }})
+    await db.alerts.update_one({"id": "emergency"}, {"$set": {
+        "created_at": captured + timedelta(milliseconds=6617),
+    }})
+    assert await save(incident, captured_at=captured, generation=0)
+    original = (await stored(db))[snapshots.PRIVATE_FIELD]
+    assert original["captured_at"].tzinfo is None
+    actor = await db.users.find_one({"id": "invitee"})
+    resolved = await server.resolve_alert("emergency", actor)
+    history = await sos_history.read_family_alerts(db, "invitee", "solo")
+    historical = server.Alert(**next(r for r in history if r["id"] == "emergency")).model_dump(mode="json")
+    for payload in (resolved["alert"], historical):
+        wire = payload["emergency_location"]["captured_at"]
+        assert wire.endswith(("+00:00", "Z"))
+        assert datetime.fromisoformat(wire.replace("Z", "+00:00")) == captured
+        assert payload["emergency_location"]["latitude"] == original["latitude"]
+        assert payload["emergency_location"]["longitude"] == original["longitude"]
+    assert (await stored(db))[snapshots.PRIVATE_FIELD] == original
+
+
+@pytest.mark.asyncio
+async def test_post_resolution_snapshot_is_still_hidden_without_rewriting_history(incident):
+    db, captured = incident
+    assert await save(incident)
+    original = (await stored(db))[snapshots.PRIVATE_FIELD]
+    # Invalid retained evidence predating the current read, not a future clock.
+    await db.alerts.update_one({"id": "emergency"}, {"$set": {
+        "resolved": True, "resolved_at": captured - timedelta(seconds=1),
+    }})
+    projected = await snapshots.expose(db, await stored(db))
+    assert "emergency_location" not in projected
+    assert projected["has_saved_emergency_location"] is True
+    assert (await stored(db))[snapshots.PRIVATE_FIELD] == original
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["pre-incident", "future", "undated", "invalid GPS",
                                   "sharing off", "generation", "wrong member", "wrong family",
                                   "wrong incident", "unrelated actor", "ambiguous subject"])
