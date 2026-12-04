@@ -3,6 +3,7 @@
 import { NativeModules, Platform, TurboModuleRegistry } from 'react-native';
 import { api, BillingStatus } from './api';
 import type { PurchasesPackage } from 'react-native-purchases';
+import type { TierBillingStatus } from './tierBilling';
 
 type Binding = {
   user_id: string;
@@ -10,6 +11,7 @@ type Binding = {
   can_purchase: boolean;
   purchases_enabled: boolean;
   products: { month: string; year: string };
+  silver_gold?: TierBillingStatus;
 };
 type SDK = typeof import('react-native-purchases').default;
 export type GooglePlans = Partial<Record<'month' | 'year', PurchasesPackage>>;
@@ -137,4 +139,53 @@ export function reconcileGooglePurchases(userId: string, current: () => string |
     check();
     return response.data;
   }, 15_000);
+}
+
+function tierPackages(binding: Binding, offerings: Awaited<ReturnType<SDK['getOfferings']>>) {
+  const state = binding.silver_gold;
+  if (!state?.available) throw new Error('Silver and Gold billing is not active for this family.');
+  const offering = offerings.all[state.offering_id];
+  if (!offering) throw new Error('These plans are not available from Google Play. Please retry later.');
+  return state.products.map(product => {
+    const selected = offering.availablePackages.find(p =>
+      p.identifier === product.package_id && p.product.identifier === product.store_identifier);
+    if (!selected?.product.priceString) throw new Error('Google Play plan pricing is incomplete. No purchase was started.');
+    return { ...product, selected };
+  });
+}
+
+export function loadGoogleTierPlans(userId: string, current: () => string | undefined) {
+  return exclusive(async () => {
+    const { Purchases, binding, check } = await bind(userId, current);
+    const offerings = await Purchases.getOfferings();
+    check();
+    return tierPackages(binding, offerings).map(p => ({
+      id: p.package_id, tier: p.tier, period: p.period,
+      price: p.selected.product.priceString,
+      // Do not promise trial eligibility from introPrice alone. Google checkout
+      // confirms the exact account's eligible offer and renewal terms.
+      trialDisclosure: 'Any eligible trial and renewal terms are confirmed by Google Play before you subscribe.',
+    }));
+  });
+}
+
+export function purchaseGoogleTierPlan(
+  packageId: string, userId: string, current: () => string | undefined,
+) {
+  return exclusive(async () => {
+    const { Purchases, binding, check } = await bind(userId, current);
+    if (!usesGoogleCheckout({ google_billing: { purchases_enabled: binding.purchases_enabled } } as BillingStatus)
+        || !binding.silver_gold?.can_purchase) {
+      throw new Error('This purchase is not currently authorized. No purchase was started.');
+    }
+    const offerings = await Purchases.getOfferings();
+    check();
+    const selected = tierPackages(binding, offerings).find(p => p.package_id === packageId);
+    if (!selected) throw new Error('The selected plan changed. Reopen your plan screen.');
+    await Purchases.purchasePackage(selected.selected);
+    check();
+    const response = await api.post<BillingStatus>('/billing/google/reconcile', {});
+    check();
+    return response.data;
+  });
 }

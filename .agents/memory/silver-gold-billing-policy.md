@@ -19,6 +19,8 @@ The family owner is the initial designated subscription sponsor. Handoffs must b
 
 On expiration, preserve members, records, history, account management, billing recovery, existing-record access and active SOS. Implement these protections, but propose other caregiving/safety grace and restricted states for approval before enforcing them. Prefer immediate upgrades and next-renewal downgrades using supported store billing adjustments, never custom proration.
 
+Do not activate the proposed seven-day application grace or independently extend paid access. Cancellation preserves actual paid-through access; honor verified provider grace/entitlement states. Before restricting medication reminders, check-ins, GPS or SOS, present a feature-by-feature safety and state-transition proposal. Do not permit indefinite unrestricted paid access after expiration.
+
 Gold monthly is the approved proposed CHRIS30 subscription: 30 days on Google, one month on Apple, replacing rather than stacking with the 14-day trial. Campaign activation is not authorized.
 
 **Why:** The owner approved these implementation decisions after reviewing the initial development increment; precise safety transitions and actual store plan-change behavior still require approval/verification.

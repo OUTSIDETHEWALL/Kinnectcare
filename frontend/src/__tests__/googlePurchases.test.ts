@@ -28,6 +28,29 @@ const binding = {
 };
 const backendStatus = { plan: 'family_plan', billing_provider: 'google_play' };
 
+function tierCatalog(canPurchase = true) {
+  const packages = (['silver', 'gold'] as const).flatMap(tier =>
+    (['month', 'year'] as const).map(period => ({
+      identifier: `${tier}_${period}`,
+      product: { identifier: `synthetic_${tier}:${period}`, priceString: `${tier}-${period}-localized` },
+    })));
+  const silver_gold = {
+    available: true, can_purchase: canPurchase, offering_id: 'tiers',
+    products: packages.map(p => ({
+      tier: p.identifier.startsWith('silver') ? 'silver' : 'gold',
+      period: p.identifier.endsWith('month') ? 'month' : 'year',
+      package_id: p.identifier, store_identifier: p.product.identifier,
+    })),
+  };
+  mockPost.mockImplementation(async (url: string) => ({
+    data: url.endsWith('identity') ? { ...binding, can_purchase: false, silver_gold } : backendStatus,
+  }));
+  mockSDK.getOfferings.mockResolvedValue({
+    current: { availablePackages: [monthly, annual] }, all: { tiers: { availablePackages: packages } },
+  });
+  return packages;
+}
+
 beforeEach(() => {
   jest.resetModules();
   jest.clearAllMocks();
@@ -60,6 +83,43 @@ test('maps both store-priced base plans and configures only opaque identity plus
     apiKey: 'goog_synthetic_public_key', appUserID: binding.app_user_id,
   });
   expect(mockPost).toHaveBeenCalledWith('/billing/google/identity', {});
+});
+
+test('tier plans use the explicitly mapped offering and localized SDK prices, not the legacy default', async () => {
+  tierCatalog();
+  const plans = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  expect(plans).toHaveLength(4);
+  expect(plans.map(p => p.price)).toEqual([
+    'silver-month-localized', 'silver-year-localized', 'gold-month-localized', 'gold-year-localized',
+  ]);
+  expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
+});
+
+test('tier purchase rebinds and revalidates the exact package, then returns only backend verification', async () => {
+  const packages = tierCatalog();
+  const result = await subject.purchaseGoogleTierPlan('gold_year', 'buyer', () => 'buyer');
+  expect(mockSDK.purchasePackage).toHaveBeenCalledWith(packages[3]);
+  expect(result).toEqual(backendStatus);
+  expect(mockPost).toHaveBeenLastCalledWith('/billing/google/reconcile', {});
+});
+
+test('existing paid-tier replacement is disabled until store behavior is verified', async () => {
+  tierCatalog(false);
+  await expect(subject.purchaseGoogleTierPlan('silver_month', 'buyer', () => 'buyer')).rejects.toThrow('not currently authorized');
+  expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
+});
+
+test('missing tier offering never falls back to an unlimited legacy product', async () => {
+  tierCatalog();
+  mockSDK.getOfferings.mockResolvedValue({ current: { availablePackages: [monthly, annual] }, all: {} });
+  await expect(subject.purchaseGoogleTierPlan('silver_month', 'buyer', () => 'buyer')).rejects.toThrow('not available');
+  expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
+});
+
+test('unknown tier package never starts checkout', async () => {
+  tierCatalog();
+  await expect(subject.purchaseGoogleTierPlan('invented', 'buyer', () => 'buyer')).rejects.toThrow('selected plan changed');
+  expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
 });
 
 test('disabled flag never loads or configures the native SDK or calls backend', async () => {

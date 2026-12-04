@@ -43,6 +43,10 @@ export default function ManageSubscription() {
   const googleOwned = status?.billing_provider === 'google_play';
   const familyBeneficiary = status?.is_billing_owner === false && isPaid;
   const cancellingAtEnd = !!status?.cancel_at_period_end;
+  const tiers = status?.silver_gold;
+  const tierPlanName = tiers?.tier === 'silver' ? 'Silver Plan'
+    : tiers?.tier === 'gold' ? 'Gold Plan' : null;
+  const providerGrace = tiers?.financial_state === 'provider_grace';
   const cpe = status?.current_period_end || null;
   // Full date in user's local tz.
   const renewalLabel = cpe ? new Date(cpe).toLocaleDateString(undefined, {
@@ -218,7 +222,7 @@ export default function ManageSubscription() {
                 style={[styles.planName, isPaid && styles.planNamePaid]}
                 testID="current-plan-name"
               >
-                {isPaid ? 'Family Plan' : 'Free Plan'}
+                {isPaid ? (tierPlanName || 'Family Plan') : 'Free Plan'}
               </Text>
               {isPaid && (
                 <Text style={[styles.planSub, styles.planSubPaid]}>
@@ -226,7 +230,12 @@ export default function ManageSubscription() {
                 </Text>
               )}
               {!isPaid && (
-                <Text style={styles.planSub}>Up to 2 family members</Text>
+                <Text style={styles.planSub}>
+                  {tiers?.available
+                    ? (tiers.member_limit === 0 ? 'No paid subscription — your existing records are preserved.'
+                      : `Up to ${tiers.member_limit} family members`)
+                    : 'Up to 2 family members'}
+                </Text>
               )}
             </View>
 
@@ -234,9 +243,14 @@ export default function ManageSubscription() {
             {isPaid && renewalLabel && (
               <View style={styles.infoCard}>
                 <Text style={styles.infoLabel}>
-                  {cancellingAtEnd ? '⏳ Ends on' : '🔁 Renews on'}
+                  {providerGrace ? 'Google Play billing grace' : (cancellingAtEnd ? '⏳ Ends on' : '🔁 Renews on')}
                 </Text>
                 <Text style={styles.infoValue} testID="renewal-date">{renewalLabel}</Text>
+                {providerGrace && (
+                  <Text style={styles.warnNote}>
+                    Google Play currently confirms billing grace. Check your payment method in Google Play. This is not an extra Kinnship trial or extension.
+                  </Text>
+                )}
                 {cancellingAtEnd && (
                   <Text style={styles.warnNote}>
                     This subscription will not auto-renew. Access from this
@@ -252,7 +266,7 @@ export default function ManageSubscription() {
               <Text style={styles.infoLabel}>👥 Family members</Text>
               <Text style={styles.infoValue}>
                 {status?.member_count ?? 0}
-                {status?.member_limit ? ` / ${status.member_limit}` : ' (unlimited)'}
+                {typeof status?.member_limit === 'number' ? ` / ${status.member_limit}` : ' (unlimited)'}
               </Text>
             </View>
           </>

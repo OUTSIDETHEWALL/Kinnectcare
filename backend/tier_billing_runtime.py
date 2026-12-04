@@ -1,0 +1,290 @@
+"""Opt-in integration. No activation writer, provider setup or safety paywall.
+
+Two independent guards are required: the server switch and an already active,
+reviewed DB policy with an explicit family cohort. Missing guard => legacy path.
+"""
+from datetime import datetime, timezone
+import os
+
+from fastapi import HTTPException
+
+import family_write_fence as fw
+import tier_billing_repository as repository
+import tier_family_capacity as membership
+from tier_billing_grants import ProductRule, family_capacity, project_google_tiers
+from tier_billing_policy import Capacity, grandfather_eligibility, utc
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def enabled():
+    return os.getenv("SILVER_GOLD_BILLING_ENABLED") == "true"
+
+
+async def policy(db, family_id, *, at=None):
+    if not enabled():
+        return None
+    row = await db.billing_policy_state.find_one({"id": "silver_gold_v1"})
+    if not row or row.get("state") != "active":
+        return None
+    cohort = row.get("family_ids")
+    if not isinstance(cohort, list) or not cohort:
+        raise HTTPException(503, "An explicit billing rollout cohort is required.")
+    if family_id not in cohort:
+        return None
+    current = at or now()
+    if (
+        utc(row.get("activation_at")) is None or utc(row["activation_at"]) > current
+        or type(row.get("revision")) is not int or row["revision"] < 1
+        or row.get("environment") not in ("sandbox", "production")
+        or not isinstance(row.get("offering_id"), str) or not row["offering_id"]
+    ):
+        raise HTTPException(503, "Tier billing configuration needs review.")
+    try:
+        products = row["products"]
+        rules = [ProductRule(p["store_identifier"], p["tier"], p["period"],
+                             p["entitlement_id"]) for p in products]
+        if (
+            len(rules) != 4
+            or {(r.tier, r.period) for r in rules}
+            != {("silver", "month"), ("silver", "year"), ("gold", "month"), ("gold", "year")}
+            or len({r.store_identifier for r in rules}) != 4
+            or len({p["package_id"] for p in products}) != 4
+            or any(not isinstance(p["package_id"], str) or not p["package_id"] for p in products)
+        ):
+            raise ValueError()
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(503, "Four explicitly reviewed tier product mappings are required.") from None
+    return row
+
+
+async def resolve(tx, family_id, *, at=None, persist=False):
+    """Transaction-local capacity, legacy preservation and financial state.
+
+    Does not authorize stopping medications, check-ins, GPS, or SOS.
+    """
+    repository.transaction(tx, family_id)
+    current = at or now()
+    config = await policy(tx, family_id, at=current)
+    if config is None:
+        return None
+    import billing
+    import google_billing as google
+
+    users = [u async for u in tx.users.find({"family_group_id": family_id})]
+    group = await tx.family_groups.find_one({"id": family_id})
+    owner_id = (group or {}).get("owner_user_id")
+    owner = next((u for u in users if u.get("id") == owner_id), None)
+    if not owner:
+        raise HTTPException(409, "Family ownership needs review.")
+    # Preserve valid legacy grants BEFORE new sponsorship filtering. Never
+    # silently revoke an existing paid non-owner during a tier migration.
+    legacy = [u for u in users if billing.is_paid(u)]
+    review = any(u["id"] != owner_id for u in legacy)
+    baseline = grandfather_eligibility(owner, config["activation_at"], at=current)
+    if persist:
+        for user in users:
+            await repository.persist_grandfather(tx, family_id, user["id"], at=current)
+    if legacy:
+        return {
+            "capacity": Capacity("legacy_family_plan", None, review),
+            "grants": (), "sponsor_id": None, "sponsor_revision": None,
+            "financial_state": "legacy_paid", "legacy_migration_review": review,
+            "policy": config, "needs_verification": False,
+        }
+    try:
+        state = await repository.sponsor_state(tx, family_id)
+    except HTTPException as error:
+        if error.status_code != 409:
+            raise
+        # Stale ownership never grants a tier, but must not block the payer's
+        # recovery/manage screen or access to preserved existing records.
+        return {
+            "capacity": Capacity("review_required", baseline.member_limit, True),
+            "grants": (), "sponsor_id": None, "sponsor_revision": None,
+            "financial_state": "sponsorship_review", "legacy_migration_review": True,
+            "policy": config, "needs_verification": False,
+        }
+    sponsor = next((u for u in users if u["id"] == state["sponsor_id"]), None)
+    if not sponsor or not google.allowed_account(sponsor, config["environment"]):
+        raise HTTPException(403, "Tier billing is restricted to the approved billing cohort.")
+    grants = () if google.emergency_access_disabled() else await repository.authorized_tier_grants(
+        tx, family_id, environment=config["environment"], at=current,
+    )
+    capacity = family_capacity(
+        family_id, {sponsor["id"]: sponsor}, grants, baseline,
+        at=current, environment=config["environment"],
+    )
+    # A qualified non-owner's permanent rights must not silently disappear
+    # during migration. Preserve the existing two-person baseline for review;
+    # do not manufacture a permanent award for a different account.
+    if capacity.member_limit == 0 and any(
+        grandfather_eligibility(u, config["activation_at"], at=current).member_limit == 2
+        for u in users if u["id"] != owner_id
+    ):
+        capacity = Capacity("review_required", 2, True)
+    state_name = "verified_paid" if grants else "no_verified_paid_access"
+    if any(g.verification_mode == "subscription_grace_lease" for g in grants):
+        state_name = "provider_grace"
+    mirror = (sponsor.get("tier_billing_v1") or {}).get(config["environment"]) or {}
+    needs_verification = bool(
+        not google.emergency_access_disabled() and not grants and mirror.get("grants")
+        and mirror.get("family_id") == family_id
+        and mirror.get("sponsor_revision") == state["revision"]
+    )
+    return {
+        "capacity": capacity, "grants": grants, "sponsor_id": sponsor["id"],
+        "sponsor_revision": state["revision"], "financial_state": state_name,
+        "legacy_migration_review": False, "policy": config,
+        "needs_verification": needs_verification,
+    }
+
+
+async def begin_growth(tx, family_id):
+    if not enabled():
+        return None
+    config = await policy(tx, family_id)
+    if config is None:
+        return None
+    repository.transaction(tx, family_id)
+    return len(await membership.population(tx, family_id))
+
+
+async def finish_growth(tx, family_id, before):
+    if before is None:
+        return
+    after = len(await membership.population(tx, family_id))
+    if after <= before:
+        return  # Leaving, repeated acceptance and repair must remain available.
+    result = await resolve(tx, family_id, persist=True)
+    if result is None:
+        raise HTTPException(409, "Billing policy changed; retry this family operation.")
+    if result["needs_verification"]:
+        raise HTTPException(503, "Subscription renewal needs provider verification. No family changes were saved.")
+    async def capacity(_tx, _gid):
+        return result["capacity"]
+    await membership.require_growth(tx, family_id, capacity, before, after)
+
+
+async def status(db, user_id, *, persist=False, refresh_expired=True):
+    if not enabled():
+        return None
+    user = await db.users.find_one({"id": user_id})
+    if not user:
+        raise HTTPException(401, "Account unavailable.")
+    gid = user.get("family_group_id")
+    if not gid or await policy(db, gid) is None:
+        return None
+    async def action(tx):
+        fresh = await fw.actor_in_family(tx, user_id, gid)
+        result = await resolve(tx, gid, persist=persist)
+        if result is None:
+            return None
+        count = len(await membership.population(tx, gid))
+        import google_billing as google
+        capacity = result["capacity"]
+        grants = result["grants"]
+        best = max(grants, key=lambda g: ({"silver": 3, "gold": 9}[g.tier], g.access_until),
+                   default=None)
+        payload = {
+            "available": True, **capacity.status(count),
+            "financial_state": result["financial_state"],
+            "legacy_migration_review": result["legacy_migration_review"],
+            "is_sponsor": result["sponsor_id"] == user_id,
+            "sponsor_revision": result["sponsor_revision"],
+            # Plan replacements are intentionally blocked until store-tested.
+            "can_purchase": bool(result["sponsor_id"] == user_id and not grants
+                                 and capacity.member_limit is not None
+                                 and google.purchases_enabled(fresh)),
+            "offering_id": result["policy"]["offering_id"],
+            "products": [{k: p[k] for k in ("tier", "period", "store_identifier", "package_id")}
+                         for p in result["policy"]["products"]],
+            "paid_through": (best.current_period_end if best.verification_mode == "subscription_grace_lease"
+                             else best.access_until) if best else None,
+            "verification_valid_until": best.access_until if best else None,
+            "current_period_end": best.current_period_end if best else None,
+            "cancel_at_period_end": best.cancel_at_period_end if best else False,
+            "interval": best.period if best else None,
+            "owns_subscription": google.owns_purchase(fresh),
+            "application_grace_enabled": False,
+            "safety_restrictions_enabled": False,
+            "protected_access": ["account_management", "billing_recovery", "existing_records", "active_sos"],
+        }
+        return payload, result["sponsor_id"], result["needs_verification"]
+    result = await fw.run(db, [gid], action)
+    if result is None:
+        return None
+    payload, sponsor_id, needs_verification = result
+    if needs_verification and refresh_expired:
+        # REST is strictly OUTSIDE the family transaction. Existing shared
+        # verification lease/cooldown protects concurrent boundary requests.
+        sponsor = await db.users.find_one({"id": sponsor_id, "family_group_id": gid})
+        retry = utc((sponsor or {}).get("google_billing_retry_after"))
+        if not sponsor or (retry is not None and retry > now()):
+            raise HTTPException(503, "Subscription verification is temporarily unavailable.")
+        import google_billing as google
+        await google.reconcile(db, sponsor_id)
+        return await status(db, user_id, persist=persist, refresh_expired=False)
+    return payload
+
+
+async def verification_context(db, user):
+    """Snapshot sponsor revision BEFORE the provider fetch, outside its lease."""
+    if not enabled() or not user.get("family_group_id"):
+        return None
+    gid = user["family_group_id"]
+    config = await policy(db, gid)
+    if config is None:
+        return None
+    async def action(tx):
+        await fw.actor_in_family(tx, user["id"], gid)
+        state = await repository.sponsor_state(tx, gid)
+        return {"policy": config, "revision": state["revision"]} if state["sponsor_id"] == user["id"] else None
+    return await fw.run(db, [gid], action)
+
+
+def project(context, user, snapshot, google_config, *, at):
+    config = context["policy"]
+    if config["environment"] != google_config["environment"]:
+        raise HTTPException(503, "Tier verification environment mismatch.")
+    rules = [ProductRule(p["store_identifier"], p["tier"], p["period"], p["entitlement_id"])
+             for p in config["products"]]
+    try:
+        grants = project_google_tiers(
+            user, *snapshot, rules, app_id=google_config["REVENUECAT_GOOGLE_APP_ID"],
+            environment=config["environment"], at=at,
+        )
+    except ValueError:
+        raise HTTPException(409, "Tier purchase evidence needs review.") from None
+    identifiers = {r.store_identifier for r in rules}
+    chains = set()
+    for sub in snapshot[0]:
+        product = snapshot[2].get(sub.get("product_id"), {})
+        if (
+            sub.get("store") == "play_store" and sub.get("environment") == config["environment"]
+            and product.get("app_id") == google_config["REVENUECAT_GOOGLE_APP_ID"]
+            and product.get("store_identifier") in identifiers
+        ):
+            order = sub.get("store_subscription_identifier")
+            if not isinstance(order, str) or not order or not isinstance(sub.get("id"), str):
+                raise HTTPException(502, "Verified tier purchase identity is missing.")
+            chains.update({"order:" + order.split("..", 1)[0], "subscription:" + sub["id"]})
+    return grants, chains
+
+
+async def persist_verification(tx, user, context, grants, google_config, *, at):
+    config = await policy(tx, user["family_group_id"])
+    if config != context["policy"]:
+        raise HTTPException(409, "Tier billing policy changed during verification.")
+    import google_billing as google
+    fresh = await fw.actor_in_family(tx, user["id"], user["family_group_id"])
+    if not google.allowed_account(fresh, google_config["environment"]):
+        raise HTTPException(403, "Billing approval changed during verification.")
+    await repository.reconcile_verified_grants(
+        tx, user["family_group_id"], user["id"], grants,
+        sponsor_revision=context["revision"], environment=google_config["environment"], at=at,
+        has_purchase=context.get("has_purchase", False),
+    )
+    await repository.persist_grandfather(tx, user["family_group_id"], user["id"], at=at)

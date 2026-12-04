@@ -2,10 +2,11 @@
 
 ## Release status
 
-Development only. No endpoint uses the new policy modules yet; the existing
-checkout, provider controls, Stripe behavior, SOS implementation and production
-configuration are unchanged. This is not a completed billing release or a claim
-that real purchases/trials have passed.
+Development only. See `silver-gold-connected-increment.md` for the latest
+authenticated route, worker, transactional admission and UI integration.
+Those paths remain behind inactive rollout guards. Production configuration,
+legacy provider settings and SOS implementation are unchanged. This is not a
+completed billing release or a claim that real purchases/trials have passed.
 
 The initial development increment provides:
 

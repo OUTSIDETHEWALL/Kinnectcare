@@ -7,6 +7,12 @@ const mockPurchase = jest.fn();
 const mockRestore = jest.fn();
 const mockBrowser = jest.fn();
 const mockManagementPost = jest.fn();
+const mockTierPurchase = jest.fn();
+const mockTier = {
+  options: [{id: 'silver_month', tier: 'silver', period: 'month', price: 'localized Silver price'}],
+  busy: false, error: null,
+  purchase: mockTierPurchase, restore: jest.fn(),
+};
 const mockGoogle = {
   enabled: true, error: null as string | null, plans: {
     month: { product: { priceString: 'store monthly' } },
@@ -22,6 +28,8 @@ jest.mock('../api', () => ({
   },
 }));
 jest.mock('../useGoogleBilling', () => ({ useGoogleBilling: () => mockGoogle }));
+jest.mock('../useTierBilling', () => ({ useTierBilling: () => mockTier }));
+jest.mock('../AuthContext', () => ({ useAuth: () => ({ user: { id: 'synthetic-user' } }) }));
 jest.mock('react-native', () => ({
   Platform: { OS: 'android' }, NativeModules: { RNPurchases: { setupPurchases: jest.fn() } },
   View: 'View', Text: 'Text', Image: 'Image', ScrollView: 'ScrollView', TouchableOpacity: 'TouchableOpacity',
@@ -60,6 +68,44 @@ afterEach(async () => {
   delete process.env.EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED;
 });
 async function mount() { await act(async () => { tree = TestRenderer.create(<Upgrade />); }); }
+
+test('explicit tier rollout renders store prices and routes checkout only to the tier purchase action', async () => {
+  const state = {available: true, tier: 'grandfathered', member_count: 2, member_limit: 2,
+    over_capacity: false, can_purchase: true, paid_through: null, cancel_at_period_end: false};
+  mockStatus.mockResolvedValue({plan: 'free', silver_gold: state});
+  mockTierPurchase.mockResolvedValue({plan:'family_plan', silver_gold:{
+    ...state, tier:'silver', member_limit:3, financial_state:'verified_paid',
+  }});
+  await mount();
+  expect(tree.root.findByProps({testID:'silver-gold-plans'})).toBeTruthy();
+  expect(tree.root.findAllByProps({testID:'upgrade-cta-annual'})).toHaveLength(0);
+  expect(JSON.stringify(tree.toJSON())).toContain('localized Silver price');
+  await act(async () => { tree.root.findByProps({testID:'purchase-plan'}).props.onPress(); });
+  expect(mockTierPurchase).toHaveBeenCalledWith('silver_month');
+  expect(mockPurchase).not.toHaveBeenCalled();
+  expect(mockCheckout).not.toHaveBeenCalled();
+});
+
+test('tier management shows the actual plan and zero allowance without claiming unlimited access', async () => {
+  mockStatus.mockResolvedValue({plan:'free', member_count:1, member_limit:0,
+    silver_gold:{available:true,tier:'unsubscribed',member_limit:0}});
+  await act(async () => { tree = TestRenderer.create(<Manage />); });
+  const text = JSON.stringify(tree.toJSON());
+  expect(text).toContain('No paid subscription');
+  expect(text).toContain(' / 0');
+  expect(text).not.toContain('(unlimited)');
+});
+
+test('tier review state preserves management and shows an explicit review message instead of enabling checkout', async () => {
+  mockStatus.mockResolvedValue({plan:'free', silver_gold:{
+    available:true,tier:'review_required',member_count:2,member_limit:2,
+    over_capacity:false,can_purchase:false,requires_review:true,
+  }});
+  await mount();
+  expect(JSON.stringify(tree.toJSON())).toContain('Billing ownership or account eligibility needs review');
+  expect(tree.root.findByProps({testID:'purchase-plan'}).props.disabled).toBe(true);
+  expect(tree.root.findByProps({testID:'manage-plan'})).toBeTruthy();
+});
 
 test.each(['integration', 'client-purchase', 'server-purchase'])(
   '%s disabled preserves the existing Android Stripe checkout end to end', async flag => {

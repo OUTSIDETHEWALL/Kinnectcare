@@ -151,7 +151,10 @@ def owns_purchase(user):
     sub = (user or {}).get("google_subscription") or {}
     # An empty successful lookup is NOT ownership. product_identifier supports
     # mirrors written by the first draft without inventing a second purchaser.
-    return sub.get("verified") is True and bool(sub.get("has_purchase") or sub.get("product_identifier"))
+    legacy = sub.get("verified") is True and bool(sub.get("has_purchase") or sub.get("product_identifier"))
+    mirrors = (user or {}).get("tier_billing_v1") or {}
+    return legacy or any(isinstance(m, dict) and m.get("has_purchase") is True
+                         for m in mirrors.values())
 
 
 async def identity(db, user_id):
@@ -282,6 +285,8 @@ async def reconcile(db, user_id, client=None, access_observation=None):
     if not allowed_account(user, config["environment"]):
         raise HTTPException(403, "Sandbox billing is restricted to approved test accounts and families")
     app_user_id = await identity(db, user_id)
+    import tier_billing_runtime as tiers
+    tier_context = await tiers.verification_context(db, {**user, "google_billing_id": app_user_id})
     token = str(uuid.uuid4())
     at = now()
     lease_filter = {"id": user_id, "google_billing_id": app_user_id, "$or": [
@@ -309,6 +314,14 @@ async def reconcile(db, user_id, client=None, access_observation=None):
         # A lookup begun before expiration is not post-expiration evidence.
         # Keep its observation time even if REST pagination finishes later.
         grant, chains = projection(config, app_user_id, *snapshot, at=observed_at)
+        tier_grants = ()
+        if tier_context is not None:
+            tier_grants, tier_chains = tiers.project(
+                tier_context, {**user, "google_billing_id": app_user_id},
+                snapshot, config, at=observed_at,
+            )
+            chains.update(tier_chains)
+            tier_context["has_purchase"] = bool(tier_chains)
         settings()  # A reconciliation pause during a provider await fences writes.
         if not allowed_account(user, config["environment"]):
             raise HTTPException(403, "Sandbox billing approval changed")
@@ -324,16 +337,28 @@ async def reconcile(db, user_id, client=None, access_observation=None):
             owner = await db.google_purchase_owners.find_one({"_id": key})
             if not owner or owner["user_id"] != user_id:
                 raise HTTPException(409, "Purchase is already bound to another account")
-        result = await db.users.update_one(
-            {"id": user_id, "google_billing_id": app_user_id,
-             "family_group_id": user.get("family_group_id"),
-             "google_billing_lock.token": token, "google_billing_lock.until": {"$gt": now()}},
-            {"$set": {"google_subscription": grant,
-                       "google_billing_next_check": next_check(grant, now())},
-             "$unset": {"google_billing_retry_after": ""}},
-        )
-        if result.matched_count != 1:
-            raise HTTPException(409, "Account changed during verification; retry")
+        async def persist(database):
+            if tier_context is not None:
+                await tiers.persist_verification(
+                    database, user, tier_context, tier_grants, config, at=observed_at,
+                )
+            checks = [next_check(grant, now())]
+            checks.extend(next_check(asdict(g), now()) for g in tier_grants)
+            result = await database.users.update_one(
+                {"id": user_id, "google_billing_id": app_user_id,
+                 "family_group_id": user.get("family_group_id"),
+                 "google_billing_lock.token": token, "google_billing_lock.until": {"$gt": now()}},
+                {"$set": {"google_subscription": grant, "google_billing_next_check": min(checks)},
+                 "$unset": {"google_billing_retry_after": ""}},
+            )
+            if result.matched_count != 1:
+                raise HTTPException(409, "Account changed during verification; retry")
+        if tier_context is None:
+            await persist(db)
+        else:
+            import family_write_fence as fw
+            from dataclasses import asdict
+            await fw.run(db, [user["family_group_id"]], persist)
         log.info("Google billing verification completed access=%s", grant["access_until"] > now())
         return grant
     except Exception as exc:
@@ -359,7 +384,11 @@ def needs_access_check(user):
     sub = (user or {}).get("google_subscription") or {}
     return (reconciliation_enabled() and not emergency_access_disabled()
             and allowed_account(user, sub.get("environment"))
-            and owns_purchase(user) and not google_access(user))
+            # Tier access has its own bounded mirror/boundary verification;
+            # management ownership alone must not make legacy polling loop.
+            and sub.get("verified") is True
+            and bool(sub.get("has_purchase") or sub.get("product_identifier"))
+            and not google_access(user))
 
 
 async def _refresh_expired(db, user_id, family_id):

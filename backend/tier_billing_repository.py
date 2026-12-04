@@ -175,7 +175,7 @@ async def persist_grandfather(tx, family_id, account_id, *, at):
 
 
 async def reconcile_verified_grants(
-    tx, family_id, account_id, grants, *, sponsor_revision, environment, at,
+    tx, family_id, account_id, grants, *, sponsor_revision, environment, at, has_purchase=False,
 ):
     """Persist ONLY output of the server's verified provider projection.
 
@@ -188,6 +188,8 @@ async def reconcile_verified_grants(
     current = observed(at)
     if environment not in ("sandbox", "production"):
         raise ValueError("An explicit verified environment is required")
+    if type(has_purchase) is not bool:
+        raise ValueError("Purchase ownership must come from verified server evidence")
     user = await fw.actor_in_family(tx, account_id, family_id)
     state = await sponsor_state(tx, family_id)
     if (
@@ -208,6 +210,9 @@ async def reconcile_verified_grants(
             or utc(grant.checked_at) != current
             or utc(grant.access_until) is None or utc(grant.access_until) <= current
             or grant.tier not in PLANS or grant.period not in ("month", "year")
+            or grant.verification_mode not in ("paid_period", "subscription_grace_lease")
+            or (grant.verification_mode == "subscription_grace_lease"
+                and utc(grant.access_until) > current + timedelta(minutes=5))
             or not grant.subscription_id or not grant.product_identifier
             or type(grant.cancel_at_period_end) is not bool
         ):
@@ -216,15 +221,18 @@ async def reconcile_verified_grants(
         # Normalize values so BSON UTC decoding does not change idempotency.
         value["checked_at"] = current
         value["access_until"] = utc(grant.access_until)
+        value["current_period_end"] = utc(grant.current_period_end)
         if grant.subscription_id in serialized and serialized[grant.subscription_id] != value:
             raise HTTPException(409, "Conflicting verified subscription evidence.")
         serialized[grant.subscription_id] = value
+    previous = (user.get("tier_billing_v1") or {}).get(environment)
     mirror = {
         "family_id": family_id, "sponsor_revision": sponsor_revision,
         "environment": environment, "checked_at": current,
         "grants": [serialized[key] for key in sorted(serialized)],
+        "has_purchase": bool(serialized) or has_purchase
+        or bool((previous or {}).get("has_purchase") or (previous or {}).get("grants")),
     }
-    previous = (user.get("tier_billing_v1") or {}).get(environment)
     if previous:
         checked = utc(previous.get("checked_at"))
         if checked is None or checked > current:
@@ -236,6 +244,8 @@ async def reconcile_verified_grants(
                  "access_until": utc(g.get("access_until"))}
                 for g in previous.get("grants", [])
             ]
+            for value in normalized["grants"]:
+                value["current_period_end"] = utc(value.get("current_period_end"))
             if normalized != mirror:
                 raise HTTPException(409, "Conflicting verification at the same observation time.")
             return mirror

@@ -1,11 +1,11 @@
-"""Pure candidate projection for server-fetched RevenueCat tier evidence.
+"""Pure projection for server-fetched RevenueCat tier evidence.
 
-Not wired to purchase/reconcile/webhook routes yet. Existing legacy projection
-is unchanged. Product mappings must be supplied from reviewed server config;
+Connected through the opt-in tier runtime; legacy projection remains separate.
+Product mappings must be supplied from reviewed server config;
 there are deliberately no guessed store product or entitlement identifiers.
 """
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, Mapping
 
 from tier_billing_policy import Capacity, GrandfatherDecision, PLANS, utc
@@ -24,7 +24,8 @@ class ProductRule:
 
     def __post_init__(self):
         if (
-            not self.store_identifier or not self.entitlement_id
+            not isinstance(self.store_identifier, str) or not self.store_identifier
+            or not isinstance(self.entitlement_id, str) or not self.entitlement_id
             or self.tier not in PLANS or self.period not in ("month", "year")
         ):
             raise ValueError("An explicit supported tier/period/store mapping is required")
@@ -43,6 +44,8 @@ class TierGrant:
     checked_at: datetime
     environment: str
     cancel_at_period_end: bool
+    verification_mode: str = "paid_period"
+    current_period_end: datetime | None = None
 
 
 def _millis(value):
@@ -62,7 +65,7 @@ def project_google_tiers(
 
     Subscription expiry bounds its exact linked entitlement. No borrowing
     customer-wide expiry to extend a shorter subscription, or automatic outage
-    grace. Verified provider grace reconciliation is a separate integration gate.
+    grace. Exact provider-confirmed grace uses the existing bounded lease model.
     """
     current = utc(at)
     identity = [purchaser.get(k) for k in ("id", "family_group_id", "google_billing_id")]
@@ -99,9 +102,19 @@ def project_google_tiers(
         entitlement_end = expiries.get(rule.entitlement_id)
         if sub.get("gives_access") is not True or rule.entitlement_id not in linked:
             continue
-        if end is None or entitlement_end is None:
+        grace = sub.get("status") == "in_grace_period"
+        if entitlement_end is None or (end is None and not grace):
             raise InvalidBillingEvidence("A bounded subscription and entitlement expiry are required")
-        end = min(end, entitlement_end)
+        # Same bounded, renewable verification lease as the legacy adapter.
+        # Only this exact linked, gives_access=True subscription in provider
+        # grace can receive it. No application-level 7-day extension exists.
+        if grace:
+            end = current + timedelta(minutes=5)
+            provider_end = _millis(sub.get("grace_period_ends_at"))
+            if provider_end is not None:
+                end = min(end, provider_end)
+        else:
+            end = min(end, entitlement_end)
         if end <= current:
             continue
         subscription_id = sub.get("id")
@@ -111,6 +124,8 @@ def project_google_tiers(
             *identity, rule.tier, rule.period, rule.store_identifier,
             subscription_id, end, current, environment,
             sub.get("auto_renewal_status") == "will_not_renew",
+            "subscription_grace_lease" if grace else "paid_period",
+            _millis(sub.get("current_period_ends_at")),
         )
         if subscription_id in grants and grants[subscription_id] != grant:
             raise InvalidBillingEvidence("Conflicting subscription evidence")

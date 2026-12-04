@@ -1,8 +1,9 @@
 """Transaction-only candidate capacity enforcement; no provider calls.
 
-These helpers are NOT connected to current endpoints yet. The integration must
-supply a DB-only resolver that reads freshly authorized family grants. Keeping
-this separate avoids partially activating tier behavior during development.
+The opt-in runtime uses population/require_growth inside existing member and
+join transactions. Its resolver reads freshly authorized family grants without
+provider I/O. The standalone candidate create_dependent remains a test seam;
+production routes retain their established family_write_fence entry point.
 """
 import copy
 

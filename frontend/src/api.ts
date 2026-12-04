@@ -543,6 +543,7 @@ export type PaidPlan = {
 };
 
 export type BillingStatus = {
+  silver_gold?: import('./tierBilling').TierBillingStatus;
   google_billing?: {
     purchases_enabled: boolean;
     reconciliation_enabled?: boolean;

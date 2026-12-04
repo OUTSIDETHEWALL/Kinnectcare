@@ -617,4 +617,28 @@ async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_
             paid_plan=None, manage_url="https://play.google.com/store/account/subscriptions",
             plan_label="Annual Plan" if google_sub.get("interval") == "year" else "Monthly Plan",
         )
+    import tier_billing_runtime as tiers
+    tier_status = await tiers.status(db, user_doc["id"])
+    if tier_status is not None:
+        payload["silver_gold"] = tier_status
+        limit = tier_status["member_limit"]
+        payload.update(
+            member_limit=limit, member_count=tier_status["member_count"],
+            members_remaining=None if limit is None else max(0, limit - tier_status["member_count"]),
+        )
+        if tier_status["owns_subscription"] and not stripe_owned:
+            payload.update(billing_provider="google_play", is_billing_owner=True,
+                           manage_url="https://play.google.com/store/account/subscriptions")
+            payload["billing_providers"] = ["google_play"]
+        if tier_status["financial_state"] in ("verified_paid", "provider_grace"):
+            payload.update(
+                plan="family_plan", plan_label=tier_status["tier"].title(),
+                interval=tier_status["interval"],
+                status="in_grace_period" if tier_status["financial_state"] == "provider_grace" else "active",
+                billing_provider="google_play", current_period_end=tier_status["current_period_end"]
+                or tier_status["paid_through"],
+                cancel_at_period_end=tier_status["cancel_at_period_end"],
+                manage_url="https://play.google.com/store/account/subscriptions",
+                is_billing_owner=tier_status["is_sponsor"],
+            )
     return payload

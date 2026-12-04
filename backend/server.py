@@ -2502,7 +2502,12 @@ async def create_member(data: FamilyMemberCreate, current=Depends(get_current_us
     existing = await db.members.count_documents({"family_group_id": current["family_group_id"]})
     # Baseline membership does not depend on a billing provider. Only an
     # addition exceeding the Free allowance requires verified paid capacity.
-    if existing >= billing.FREE_LIMIT_DEFAULT:
+    import tier_billing_runtime as tiers
+    tier_policy = await tiers.policy(db, current["family_group_id"])
+    if tier_policy is not None:
+        # Provider waits, when needed, occur before the structural transaction.
+        await tiers.status(db, current["id"])
+    if tier_policy is None and existing >= billing.FREE_LIMIT_DEFAULT:
         limit = await billing.get_member_limit_for_group(db, current)
         if limit != float("inf") and existing >= int(limit):
             raise HTTPException(
@@ -5842,6 +5847,9 @@ async def billing_resume(payload: Optional[BillingManagementRequest] = None, cur
 @api_router.post("/billing/checkout-session")
 async def billing_checkout_session(payload: CheckoutRequest, current=Depends(get_current_user)):
     _billing_required()
+    import tier_billing_runtime as tiers
+    if await tiers.policy(db, current.get("family_group_id")) is not None:
+        raise HTTPException(409, "New tier subscriptions use the app store; existing Stripe management remains available.")
     if await billing.get_member_limit_for_group(db, current) == math.inf:
         raise HTTPException(status_code=400, detail="Already on the Family Plan")
     base = (os.environ.get("EXPO_BACKEND_URL") or "").rstrip("/")
