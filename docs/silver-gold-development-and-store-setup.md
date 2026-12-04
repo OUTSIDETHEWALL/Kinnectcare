@@ -63,18 +63,19 @@ Capacity calculations are not permission to publish billing.
 
 ### Decisions that gate affected integration/activation, not all development
 
-- **Sponsorship:** recommend one explicitly designated subscribing sponsor,
-  initially the current family owner, with explicit handoff/revalidation.
-  This would differ from today's any-paid-family-member model and needs owner
-  approval. Candidate evaluation accepts a server-authorized sponsor set;
-  it does not silently choose an ownership policy or transfer purchases.
+- **Sponsorship — now approved:** initially the current family owner, with
+  explicitly authorized handoff and fresh membership checks. Preserve valid
+  non-owner legacy subscribers and flag migration review. See
+  `silver-gold-sponsorship-and-expiration.md` for the next increment.
 - **Expired feature transition:** specify what unsubscribed post-cutoff accounts
   can do after expiration, with protection for active SOS and a defined
   non-emergency transition. No hidden permanent all-feature grant, and no new
   safety-feature gating is implemented in this increment.
-- **Store changes:** approve immediate versus next-renewal downgrade/upgrade
-  timing and applicable store proration before purchase-switch integration.
-- **Campaign:** approve Gold monthly recommendation, countries, dates and limits.
+- **Store changes — preference approved:** immediate upgrades, next-renewal
+  downgrades, store-managed adjustments only. Actual provider behavior still
+  needs verification before enabling purchase switches.
+- **Campaign — tier approved:** Gold monthly; countries, dates, limits and live
+  activation still require approval.
 - **Grandfather review:** resolve ambiguous accounts before activation. No
   automatically selected cutoff, arbitrary exclusions or production backfill.
 
