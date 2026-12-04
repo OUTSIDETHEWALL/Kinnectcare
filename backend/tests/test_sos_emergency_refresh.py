@@ -23,7 +23,7 @@ async def refresh(incident, monkeypatch):
         "push_tokens": ["ExponentPushToken[synthetic-emergency-subject]"],
     }})
     sender = AsyncMock(return_value={
-        "valid_token_count": 1, "http_status": 200,
+        "valid_token_count": 1, "attempted_token_count": 1, "http_status": 200,
         "transport_status": "response_received", "tickets": [],
     })
     monkeypatch.setattr(server, "send_expo_push_with_tickets", sender)

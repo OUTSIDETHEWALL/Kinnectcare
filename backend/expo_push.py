@@ -195,6 +195,8 @@ async def _send_expo_push_result(
     valid = [t for t in (tokens or []) if is_valid_expo_token(t)]
     result: Dict[str, Any] = {
         "valid_token_count": len(valid),
+        # HTTP submission attempts, NOT accepted tickets or device receipts.
+        "attempted_token_count": 0,
         "dead_tokens": [],
         "tickets": [],
         "transport_status": "not_sent",
@@ -363,6 +365,7 @@ async def _send_expo_push_result(
 
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
+            result["attempted_token_count"] = len(messages)
             r = await client.post(
                 EXPO_PUSH_API,
                 json=messages,
