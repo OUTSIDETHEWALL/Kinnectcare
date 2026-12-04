@@ -6790,6 +6790,7 @@ async def request_location_refresh(
     # notification handler receives a background data event instead of
     # rendering a visible banner.  Frontend push.ts catches data.type
     # === 'request_location_refresh' and fires refreshLocationIfStale.
+    sent_to = len(tokens)  # Preserve ordinary-refresh response compatibility.
     try:
         logger.info(
             f"[refresh-pipeline] STAGE=push_sending "
@@ -6800,15 +6801,28 @@ async def request_location_refresh(
         async def send_refresh():
             fresh_tokens = tokens
             if emergency is not None:
-                async with asyncio.timeout(5):
-                    user_id, fresh_tokens, denied = await _refresh_authority(
-                        member_id, caller_id, family_id,
+                try:
+                    async with asyncio.timeout(5):
+                        user_id, fresh_tokens, denied = await _refresh_authority(
+                            member_id, caller_id, family_id,
+                        )
+                        if (denied or user_id != emergency["user_id"]
+                                or not await sos_emergency_refresh.validate(
+                                    db, caller_id, family_id, emergency,
+                                )):
+                            return None
+                except (Exception, asyncio.CancelledError) as error:
+                    # No provider operation has been invoked. Return normally so
+                    # deletion_delivery settles this proved-unsent reservation.
+                    # NEVER extend this catch around the provider await below:
+                    # interrupted/unknown provider calls must remain fail-closed.
+                    trace["push_skipped_reason"] = "emergency_pretransport_unavailable"
+                    logger.info(
+                        f"[refresh-pipeline] STAGE=push_skipped "
+                        f"reason=emergency_pretransport_unavailable "
+                        f"error={type(error).__name__} request_id={request_id}"
                     )
-                    if (denied or user_id != emergency["user_id"]
-                            or not await sos_emergency_refresh.validate(
-                                db, caller_id, family_id, emergency,
-                            )):
-                        return None
+                    return None
             return await send_expo_push_with_tickets(
                 tokens=fresh_tokens,
                 title="",
@@ -6833,8 +6847,14 @@ async def request_location_refresh(
             data={"member_id": member_id}, operation_key=f"refresh:{request_id}",
         )
         if send_result is None:
-            trace["push_skipped_reason"] = "account_changed_or_delivery_active"
+            trace["push_skipped_reason"] = (
+                trace.get("push_skipped_reason") or "account_changed_or_delivery_active"
+            )
             return {"ok": True, "sent_to": 0, "request_id": request_id, "skipped": trace["push_skipped_reason"]}
+        if emergency is not None:
+            # Count refreshed, filtered recipients at actual HTTP submission,
+            # not intended tokens, provider acceptance or handset receipt.
+            sent_to = send_result.get("attempted_token_count", 0)
         tickets = [
             {
                 **_relay_diagnostic_fields(ticket),
@@ -6865,6 +6885,7 @@ async def request_location_refresh(
             "data_only": True,
             "channel_in_data": "silent_v2",
             "token_count": send_result.get("valid_token_count", 0),
+            "attempted_token_count": send_result.get("attempted_token_count", 0),
             "tickets": tickets,
             "transport_status": send_result.get("transport_status"),
             "transport_http_status": send_result.get("http_status"),
@@ -6900,7 +6921,7 @@ async def request_location_refresh(
         trace["push_sent_at"] = int(_t.time() * 1000)
         logger.info(
             f"[refresh-pipeline] STAGE=push_sent "
-            f"request_id={request_id} tokens={len(tokens)} "
+            f"request_id={request_id} tokens={sent_to} "
             f"transport={send_result.get('transport_status')} tickets={len(ticket_ids)}"
         )
     except Exception:
@@ -6911,7 +6932,7 @@ async def request_location_refresh(
             # evidence of a GPS wake. Preserve legacy normal-refresh behavior.
             return {"ok": True, "sent_to": 0, "request_id": request_id,
                     "skipped": "emergency_unavailable"}
-    return {"ok": True, "sent_to": len(tokens), "request_id": request_id}
+    return {"ok": True, "sent_to": sent_to, "request_id": request_id}
 
 
 # ========== Diagnostics ==========
