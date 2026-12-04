@@ -147,7 +147,9 @@ export function useSosDetailLocation(
           clearLocation(profile.emergency_contact_phone ?? null);
         };
         try {
-          const { data } = await api.post(`/members/${encodeURIComponent(profile.id)}/request-location-refresh`, undefined, options);
+          const { data } = await api.post(`/members/${encodeURIComponent(profile.id)}/request-location-refresh`, undefined, {
+            ...options, params: { sos_alert_id: alert.id },
+          });
           if (!stillRelevant()) return;
           if (data?.skipped === 'target_sharing_off' || data?.skipped === 'no_user_link') deny();
           else if ((data?.skipped && data.skipped !== 'throttled') || data?.sent_to === 0) {

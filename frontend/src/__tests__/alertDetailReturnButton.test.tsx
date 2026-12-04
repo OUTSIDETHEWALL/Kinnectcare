@@ -280,7 +280,8 @@ describe('SOS location — real detail screen with offline responses', () => {
     expect(text()).toContain('Last known location');
     expect(text()).toContain('2026-11-18T21:52:03.914Z');
     expect(text()).toContain('Accuracy about 12 m');
-    expect(mockApiPost).toHaveBeenCalledWith('/members/linked-profile/request-location-refresh', undefined, expect.anything());
+    expect(mockApiPost).toHaveBeenCalledWith('/members/linked-profile/request-location-refresh', undefined,
+      expect.objectContaining({ params: { sos_alert_id: incident.id } }));
     await act(async () => push.resolve({ data: { sent_to: 1 } }));
     members = [profile({ latitude: 21, coordinate_captured_at: '2026-11-18T21:51:00Z' })];
     await advance(4000);
@@ -311,7 +312,17 @@ describe('SOS location — real detail screen with offline responses', () => {
     members.push(profile({ id: 'explicit-profile', user_id: 'explicit-account', latitude: 24 }));
     await mount();
     expect(lat()).toBe(24);
-    expect(mockApiPost).toHaveBeenCalledWith('/members/explicit-profile/request-location-refresh', undefined, expect.anything());
+    expect(mockApiPost).toHaveBeenCalledWith('/members/explicit-profile/request-location-refresh', undefined,
+      expect.objectContaining({ params: { sos_alert_id: incident.id } }));
+  });
+
+  it('does not create a refresh loop when the emergency cooldown is occupied', async () => {
+    mockApiPost.mockResolvedValue({ data: {
+      ok: true, skipped: 'emergency_throttled', retry_in_s: 30,
+    } });
+    await mount();
+    await advance(60_000);
+    expect(mockApiPost.mock.calls.filter(([path]) => path.includes('request-location-refresh'))).toHaveLength(1);
   });
 
   it.each(['timeout', 'network error', 'no tokens'])('ends the waiting state without a fix: %s', async mode => {
