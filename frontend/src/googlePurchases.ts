@@ -162,6 +162,8 @@ export function loadGoogleTierPlans(userId: string, current: () => string | unde
     return tierPackages(binding, offerings).map(p => ({
       id: p.package_id, tier: p.tier, period: p.period,
       price: p.selected.product.priceString,
+      amount: p.selected.product.price,
+      currencyCode: p.selected.product.currencyCode,
       // Do not promise trial eligibility from introPrice alone. Google checkout
       // confirms the exact account's eligible offer and renewal terms.
       trialDisclosure: 'Any eligible trial and renewal terms are confirmed by Google Play before you subscribe.',

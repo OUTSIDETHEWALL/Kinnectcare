@@ -7,7 +7,7 @@ Silver costs $4.99 monthly or $49.99 annually and covers at most THREE total fam
 
 Every qualifying account created before the actual new billing activation timestamp must retain permanent, account-based lifetime free two-member eligibility, including accounts created during development. Do not choose a retroactive cutoff. Gold cancellation followed by a return to two members restores that allowance. Never silently remove people or erase safety history.
 
-Eligible new subscribers should receive a standard 14-day store trial. The owner requests investigation of Chris Long's CHRIS30 campaign for 30 days on Google and one month on Apple instead, with no stacking and no assumption of identical platform behavior. Apple readiness must not block Android development.
+Eligible new subscribers should receive a standard 14-day store trial. Investigate CHRIS30 for 30 days on Google and one month on Apple instead, with no stacking and no assumption of identical platform behavior. Apple readiness must not block Android development.
 
 On expiry/downgrade, retain members and history, block additional growth above capacity, notify the holder and offer renewal/upgrade/voluntary reduction. This does not authorize permanent unrestricted paid-feature access: preserve active SOS and resolve other safety-transition decisions before activation. Missing/ambiguous registration dates must not silently strip existing free access; flag them for explicit resolution.
 
@@ -25,4 +25,39 @@ Gold monthly is the approved proposed CHRIS30 subscription: 30 days on Google, o
 
 **Why:** The owner approved these implementation decisions after reviewing the initial development increment; precise safety transitions and actual store plan-change behavior still require approval/verification.
 
-**How to apply:** Keep billing work on its own development branch, separate from pending SOS physical acceptance. Obtain decisions on qualification edge cases, post-expiration safety transitions and campaign parameters rather than inventing them. Verify actual store proration/effective timing. Do not block independent development on these decisions. All merges, releases, builds, live offers, activation cutoffs, backfills, subscription transactions and production edits require separate authorization.
+**How to apply:** Keep billing work on its own development branch for the authorized consolidated replacement. Obtain decisions on qualification edge cases, post-expiration safety transitions and campaign parameters rather than inventing them. Verify actual store proration/effective timing. Do not block independent development on these decisions. All merges, releases, builds, live offers, activation cutoffs, backfills, subscription transactions and production edits require separate authorization.
+
+## Consolidated release and review gates
+
+The owner superseded the separate onboarding/SOS-then-billing strategy with ONE
+consolidated replacement. Build 83 stays public while approved onboarding,
+physically accepted SOS GPS corrections and completed Silver/Gold billing are
+integrated and tested. Existing Stripe subscribers and management remain;
+new Android Stripe checkout must be retired, not replaced by external-payment
+program work.
+
+Use the owner's final approved screen image at
+`attached_assets/91e8a4e9-f3ff-4716-b968-dd8f2c4ba0bc_1796421358130.png`
+as the visual authority, not a fresh redesign. Accurate annual savings of
+16.5% Silver/16.6% Gold, or consistent16%, are accepted subject to implemented
+screenshot approval. Real store prices and eligibility remain authoritative.
+
+The owner approves the strategy of a final binary embedding all completed work.
+Version85 is acceptable if available; no build/upload/publication is implied.
+The proposed catalog identifiers are approved for development, not proof they
+exist or authorization for customer-visible activation.
+
+Preserve existing Play branding, tagline and accurate marketing. Present exact
+short/full listing drafts for owner approval BEFORE Console entry/save. After
+approval, save only if verified to be pending without independent review
+submission/publication. Catalog activation has separate controls and approval.
+
+CHRIS30 remains inactive. Promotion planning must not delay the main release.
+
+**Why:** The owner explicitly approved starting consolidated isolated
+development, accurate savings and listing/promotion preparation.
+
+**How to apply:** Integrate reviewed main into development without changing
+main. Preserve native configuration until separately authorized. Verify actual
+store settings and obtain screenshot, listing, safety-policy and release
+approvals rather than treating development approval as production permission.

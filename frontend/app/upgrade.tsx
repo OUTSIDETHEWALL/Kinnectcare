@@ -46,6 +46,7 @@ export default function UpgradeScreen() {
   const [restoring, setRestoring] = useState(false);
   const google = useGoogleBilling(() => { void load(); });
   const googleCheckout = usesGoogleCheckout(status);
+  const androidStripeRetired = Platform.OS === 'android' && !googleCheckout;
   const tiers = useTierBilling(status?.silver_gold);
 
   const load = async () => {
@@ -58,7 +59,7 @@ export default function UpgradeScreen() {
       setLoadError(
         e?.response?.data?.detail
         || e?.message
-        || 'Could not load plan details. You can still upgrade — buttons below use default pricing.'
+        || 'Could not load plan details. Please retry; your existing access is unchanged.'
       );
     } finally {
       setLoading(false);
@@ -77,6 +78,10 @@ export default function UpgradeScreen() {
 
   const onUpgrade = async (interval: 'month' | 'year') => {
     if (submitting) return;
+    if (Platform.OS === 'android' && !googleCheckout) {
+      Alert.alert('Subscriptions unavailable', 'New Android subscriptions use Google Play. Please try again later. Your existing access is unchanged.');
+      return;
+    }
     setSubmitting(interval);
     try {
       if (googleCheckout) {
@@ -199,7 +204,7 @@ export default function UpgradeScreen() {
         >
           <Icon name="arrow-back" size={28} color={Colors.textPrimary} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>{isPaid ? 'Your Plan' : 'Upgrade'}</Text>
+        <Text style={styles.headerTitle}>{isPaid ? 'Your Plan' : androidStripeRetired ? 'Subscriptions' : 'Upgrade'}</Text>
         <View style={{ width: 44 }} />
       </View>
 
@@ -217,11 +222,13 @@ export default function UpgradeScreen() {
                 accessibilityLabel="Kinnship shield and checkmark logo"
               />
               <Text style={styles.heroTitle}>
-                {isPaid ? 'Kinnship Family Plan' : 'Upgrade to Family Plan'}
+                {isPaid ? 'Kinnship Family Plan' : androidStripeRetired ? 'Kinnship subscriptions' : 'Upgrade to Family Plan'}
               </Text>
               <Text style={styles.heroSub}>
                 {isPaid
                   ? `You're on the ${status?.plan_label || 'Family Plan'}. All premium features are unlocked.`
+                  : androidStripeRetired
+                  ? 'New Android subscriptions use Google Play. Your current access is unchanged.'
                   : 'Unlock unlimited family members and every premium feature. Cancel anytime.'}
               </Text>
               {isPaid && status?.current_period_end ? (
@@ -232,12 +239,12 @@ export default function UpgradeScreen() {
             </View>
 
             {/* Features list */}
-            <View style={styles.featuresCard}>
+            {(!androidStripeRetired || isPaid) && <View style={styles.featuresCard}>
               <Text style={styles.featuresLabel}>WHAT&apos;S INCLUDED</Text>
               {FEATURES.map((f) => (
                 <Text key={f} style={styles.featureLine}>{f}</Text>
               ))}
-            </View>
+            </View>}
 
             {!isPaid ? (
               <>
@@ -269,6 +276,12 @@ export default function UpgradeScreen() {
                       />
                     ))}
                   </>
+                ) : androidStripeRetired ? (
+                  <View style={styles.errorBanner} testID="android-stripe-retired">
+                    <Text style={styles.errorBannerText}>
+                      Google Play subscription options are not available right now. Please try again later.
+                    </Text>
+                  </View>
                 ) : (
                   <>
                 {/* Annual plan (recommended, highlighted) */}
@@ -331,13 +344,15 @@ export default function UpgradeScreen() {
               </TouchableOpacity>
             )}
             <Text style={styles.footer}>
-              {googleCheckout
+              {androidStripeRetired
+                ? 'Existing subscriptions keep their current terms and can still be managed in Manage Subscription.'
+                : googleCheckout
                 ? 'New Android subscriptions are billed by Google Play and renew automatically until cancelled. Manage or cancel in Google Play. Existing Stripe subscriptions remain separate.'
                 : 'Payments are processed securely by Stripe. Your card is charged immediately and your subscription renews automatically until cancelled.'}
             </Text>
 
             <View style={{ height: 16 }} />
-            {!googleCheckout && <TouchableOpacity
+            {Platform.OS !== 'android' && !googleCheckout && <TouchableOpacity
               onPress={() => Linking.openURL('https://stripe.com/legal/consumer')}
               hitSlop={10}
             >

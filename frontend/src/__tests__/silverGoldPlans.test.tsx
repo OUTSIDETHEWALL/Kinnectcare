@@ -3,18 +3,20 @@ import TestRenderer, { act } from 'react-test-renderer';
 import { Text } from 'react-native';
 import SilverGoldPlans, { TierPlanOption } from '../SilverGoldPlans';
 
+let mockWindowDimensions = { width: 402, height: 874, scale: 1, fontScale: 1 };
 jest.mock('react-native', () => ({
   View: 'View', Text: 'Text', ScrollView: 'ScrollView',
   TouchableOpacity: 'TouchableOpacity', ActivityIndicator: 'ActivityIndicator',
+  useWindowDimensions: () => mockWindowDimensions,
   StyleSheet: { create: (value: unknown) => value },
 }));
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const options: TierPlanOption[] = [
-  { id: 'silver-month-sdk', tier: 'silver', period: 'month', price: 'CA$8.49' },
-  { id: 'silver-year-sdk', tier: 'silver', period: 'year', price: 'CA$79.99', trialDisclosure: 'A trial may be available.' },
-  { id: 'gold-month-sdk', tier: 'gold', period: 'month', price: '€12,49' },
-  { id: 'gold-year-sdk', tier: 'gold', period: 'year', price: '€119,00' },
+  { id: 'silver-month-sdk', tier: 'silver', period: 'month', price: 'CA$8.49', amount: 8.49, currencyCode: 'CAD' },
+  { id: 'silver-year-sdk', tier: 'silver', period: 'year', price: 'CA$79.99', amount: 79.99, currencyCode: 'CAD', trialDisclosure: 'A trial may be available.' },
+  { id: 'gold-month-sdk', tier: 'gold', period: 'month', price: '€12,49', amount: 12.49, currencyCode: 'EUR' },
+  { id: 'gold-year-sdk', tier: 'gold', period: 'year', price: '€119,00', amount: 119, currencyCode: 'EUR' },
 ];
 
 function props(overrides: Partial<React.ComponentProps<typeof SilverGoldPlans>> = {}) {
@@ -67,6 +69,54 @@ test('uses only the selected localized SDK price and sends the supplied option i
   expect(tree.root.findAllByProps({ children: 'A trial may be available.' })).toHaveLength(1);
   press(tree, 'purchase-plan');
   expect(onPurchase).toHaveBeenCalledWith('silver-year-sdk');
+});
+
+test('shows both localized store prices in the tier cards and metadata-based annual savings', () => {
+  const tree = mount(props());
+  const text = tree.root.findAllByType(Text).map((node: any) => node.props.children).flat().join(' ');
+
+  expect(text).toContain('CA$8.49');
+  expect(text).toContain('CA$79.99');
+  expect(text).toContain('€12,49');
+  expect(text).toContain('€119,00');
+  expect(tree.root.findByProps({ testID: 'savings-silver' })).toBeTruthy();
+  expect(tree.root.findByProps({ testID: 'savings-gold' })).toBeTruthy();
+  expect(text.replace(/\s+/g, '')).toContain('Save21.5%annually');
+});
+
+test('renders the approved US annual savings from compatible SDK metadata', () => {
+  const usOptions: TierPlanOption[] = [
+    { id: 's-month', tier: 'silver', period: 'month', price: '$4.99', amount: 4.99, currencyCode: 'USD' },
+    { id: 's-year', tier: 'silver', period: 'year', price: '$49.99', amount: 49.99, currencyCode: 'USD' },
+    { id: 'g-month', tier: 'gold', period: 'month', price: '$9.99', amount: 9.99, currencyCode: 'USD' },
+    { id: 'g-year', tier: 'gold', period: 'year', price: '$99.99', amount: 99.99, currencyCode: 'USD' },
+  ];
+  const tree = mount(props({ options: usOptions }));
+  const text = tree.root.findAllByType(Text).map((node: any) => node.props.children).flat().join('').replace(/\s+/g, '');
+
+  expect(text).toContain('Save16.5%annually');
+  expect(text).toContain('Save16.6%annually');
+  expect(text).toContain('Saveupto16.5%');
+});
+
+test('suppresses savings without compatible numeric store metadata and stacks plans on narrow screens', () => {
+  const tree = mount(props({
+    options: [
+      { id: 'month', tier: 'silver', period: 'month', price: '$4.99' },
+      { id: 'year', tier: 'silver', period: 'year', price: '$49.99', amount: 49.99, currencyCode: 'USD' },
+    ],
+  }));
+  const choices = tree.root.findAllByProps({ testID: 'select-silver' })[0];
+  expect(tree.root.findAllByProps({ testID: 'savings-silver' })).toHaveLength(0);
+  expect(tree.root.findByProps({ testID: 'purchase-plan' }).props.disabled).toBe(false);
+
+  mockWindowDimensions = { width: 360, height: 800, scale: 1, fontScale: 1 };
+  act(() => tree.update(<SilverGoldPlans {...props()} />));
+  expect(tree.root.findByProps({ testID: 'tier-choices' }).props.style).toContainEqual(
+    expect.objectContaining({ flexDirection: 'column' }),
+  );
+  expect(tree.root.findByProps({ testID: 'purchase-plan' }).props.disabled).toBe(false);
+  mockWindowDimensions = { width: 402, height: 874, scale: 1, fontScale: 1 };
 });
 
 test('switches tier and period to the matching supplied product', () => {

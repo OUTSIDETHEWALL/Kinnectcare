@@ -5,15 +5,19 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Colors } from './theme';
+import { annualSavingsPercent } from './tierPricing';
 
 export type TierPlanOption = {
   id: string;
   tier: 'silver' | 'gold';
   period: 'month' | 'year';
   price: string;
+  amount?: number;
+  currencyCode?: string;
   trialDisclosure?: string;
 };
 
@@ -63,6 +67,7 @@ export default function SilverGoldPlans({
   onRestore,
   onManage,
 }: SilverGoldPlansProps) {
+  const { width, fontScale } = useWindowDimensions();
   const currentTier = tier.toLowerCase() === 'silver' || tier.toLowerCase() === 'gold'
     ? tier.toLowerCase() as 'silver' | 'gold'
     : null;
@@ -80,8 +85,15 @@ export default function SilverGoldPlans({
   const tierOptions = options.filter(option => option.tier === selectedTier);
   const noPlans = options.length === 0;
   const purchaseDisabled = busy || !canPurchase || !selectedOption;
+  const stackTierCards = width < 390 || fontScale > 1.2;
   const limit = memberLimit ?? (currentTier ? PLAN_DETAILS[currentTier].limit : PLAN_DETAILS[selectedTier].limit);
   const limitText = limit === 1 ? '1 person total, including the account holder' : `${limit} people total, including the account holder`;
+  const savingsForTier = (planTier: 'silver' | 'gold') => {
+    const monthly = options.find(option => option.tier === planTier && option.period === 'month');
+    const annual = options.find(option => option.tier === planTier && option.period === 'year');
+    return annualSavingsPercent(monthly, annual);
+  };
+  const selectedSavings = savingsForTier(selectedTier);
 
   const purchase = () => {
     if (canPurchase && !busy && selectedOption) onPurchase(selectedOption.id);
@@ -142,18 +154,27 @@ export default function SilverGoldPlans({
       </View>
 
       <Text style={styles.sectionLabel}>SELECT A PLAN</Text>
-      <View style={styles.tierChoices}>
+      <View testID="tier-choices" style={[styles.tierChoices, stackTierCards && styles.tierChoicesStacked]}>
         {(['silver', 'gold'] as const).map(planTier => {
           const selected = selectedTier === planTier;
           const detail = PLAN_DETAILS[planTier];
+          const monthly = options.find(option => option.tier === planTier && option.period === 'month');
+          const annual = options.find(option => option.tier === planTier && option.period === 'year');
+          const savings = savingsForTier(planTier);
           return (
             <TouchableOpacity
               key={planTier}
               testID={`select-${planTier}`}
               accessibilityRole="button"
               accessibilityState={{ selected }}
+              accessibilityLabel={`${detail.name}, ${detail.limit} people total including the account holder. Monthly ${monthly?.price ?? 'not available'}; annual ${annual?.price ?? 'not available'}${savings === null ? '' : `; save ${savings.toFixed(1)} percent annually`}`}
               onPress={() => setSelectedTier(planTier)}
-              style={[styles.tierChoice, selected && styles.tierChoiceSelected, planTier === 'gold' && styles.goldChoice]}
+              style={[
+                styles.tierChoice,
+                stackTierCards && styles.tierChoiceStacked,
+                planTier === 'gold' && styles.goldChoice,
+                selected && (planTier === 'gold' ? styles.goldChoiceSelected : styles.tierChoiceSelected),
+              ]}
               activeOpacity={0.82}
             >
               <View style={styles.tierChoiceTop}>
@@ -162,6 +183,21 @@ export default function SilverGoldPlans({
               </View>
               <Text style={styles.tierLimit}>{detail.limit} people total</Text>
               <Text style={styles.tierHolder}>including the account holder</Text>
+              <View style={styles.cardPricing}>
+                <View style={styles.cardPriceRow}>
+                  <Text style={styles.cardPrice}>{monthly?.price ?? 'Not available'}</Text>
+                  <Text style={styles.cardPricePeriod}>/ month</Text>
+                </View>
+                <View style={styles.cardPriceRow}>
+                  <Text style={styles.cardPrice}>{annual?.price ?? 'Not available'}</Text>
+                  <Text style={styles.cardPricePeriod}>/ year</Text>
+                </View>
+              </View>
+              {savings !== null ? (
+                <View style={styles.savingsBadge} testID={`savings-${planTier}`}>
+                  <Text style={styles.savingsText}>Save {savings.toFixed(1)}% annually</Text>
+                </View>
+              ) : null}
               <Text style={styles.tierDescription}>{detail.description}</Text>
             </TouchableOpacity>
           );
@@ -205,6 +241,9 @@ export default function SilverGoldPlans({
                 <Text style={styles.periodCaption}>
                   {available ? (period === 'month' ? 'Billed every month' : 'Billed once a year') : 'Not available'}
                 </Text>
+                {period === 'year' && selectedSavings !== null ? (
+                  <Text style={styles.periodSavings}>Save up to {selectedSavings.toFixed(1)}%</Text>
+                ) : null}
               </TouchableOpacity>
             );
           })}
@@ -311,27 +350,37 @@ const styles = StyleSheet.create({
   capacityCopy: { color: Colors.textSecondary, fontSize: 13, lineHeight: 19, marginTop: 1 },
   capacityWarning: { color: Colors.warning, fontSize: 13, lineHeight: 19, fontWeight: '700', marginTop: 8 },
   tierChoices: { flexDirection: 'row', gap: 10, marginBottom: 20 },
-  tierChoice: { flex: 1, minHeight: 145, backgroundColor: Colors.surface, borderColor: Colors.border, borderWidth: 1.5, borderRadius: 15, padding: 13 },
-  tierChoiceSelected: { borderColor: Colors.primary, backgroundColor: Colors.tertiary, borderWidth: 2 },
-  goldChoice: { backgroundColor: '#FFF9EA', borderColor: '#E8D8B2' },
+  tierChoicesStacked: { flexDirection: 'column' },
+  tierChoice: { flex: 1, minWidth: 0, backgroundColor: Colors.tertiary, borderColor: Colors.primary, borderWidth: 1.5, borderRadius: 15, padding: 13 },
+  tierChoiceStacked: { flex: 0, width: '100%' },
+  tierChoiceSelected: { borderColor: Colors.primary, backgroundColor: '#EAF3DE', borderWidth: 2 },
+  goldChoice: { backgroundColor: '#FFF8E2', borderColor: '#E8D58D' },
+  goldChoiceSelected: { borderColor: '#C3A83B', backgroundColor: '#FFF5CF', borderWidth: 2 },
   tierChoiceTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   tierName: { color: Colors.textPrimary, fontSize: 19, fontWeight: '900' },
   currentTag: { color: Colors.primary, fontSize: 9, fontWeight: '900', letterSpacing: 0.6 },
-  tierLimit: { color: Colors.textPrimary, fontSize: 14, fontWeight: '800', marginTop: 11 },
-  tierHolder: { color: Colors.textSecondary, fontSize: 11, lineHeight: 15, marginTop: 2 },
-  tierDescription: { color: Colors.textSecondary, fontSize: 12, lineHeight: 17, marginTop: 9 },
+  tierLimit: { color: Colors.textPrimary, fontSize: 14, fontWeight: '800', marginTop: 5 },
+  tierHolder: { color: Colors.textSecondary, fontSize: 11, lineHeight: 15, marginTop: 1 },
+  cardPricing: { marginTop: 7 },
+  cardPriceRow: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap' },
+  cardPrice: { color: Colors.textPrimary, fontSize: 16, lineHeight: 22, fontWeight: '900', flexShrink: 1 },
+  cardPricePeriod: { color: Colors.textSecondary, fontSize: 13, lineHeight: 19, marginLeft: 4 },
+  savingsBadge: { alignSelf: 'flex-start', backgroundColor: '#D8F780', borderRadius: 11, paddingHorizontal: 8, paddingVertical: 3, marginTop: 4 },
+  savingsText: { color: '#194B25', fontSize: 11, lineHeight: 15, fontWeight: '900' },
+  tierDescription: { color: Colors.textPrimary, borderTopWidth: 1, borderTopColor: 'rgba(27, 94, 53, 0.16)', fontSize: 12, lineHeight: 17, marginTop: 8, paddingTop: 7 },
   featurePanel: { backgroundColor: Colors.surface, borderRadius: 14, borderWidth: 1, borderColor: Colors.border, padding: 16, marginBottom: 20 },
   featureRow: { flexDirection: 'row', alignItems: 'center', minHeight: 31 },
   featureMark: { width: 8, height: 8, borderRadius: 4, backgroundColor: Colors.primary, marginRight: 11 },
   featureText: { color: Colors.textPrimary, fontSize: 14, lineHeight: 20, flex: 1 },
   billingPanel: { backgroundColor: Colors.surface, borderRadius: 14, borderWidth: 1, borderColor: Colors.border, padding: 16 },
-  periodChoices: { flexDirection: 'row', gap: 9 },
-  periodChoice: { flex: 1, borderRadius: 11, borderWidth: 1.5, borderColor: Colors.border, padding: 12, minHeight: 66, justifyContent: 'center' },
+  periodChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
+  periodChoice: { flexGrow: 1, flexBasis: 130, borderRadius: 11, borderWidth: 1.5, borderColor: Colors.border, padding: 12, minHeight: 66, justifyContent: 'center' },
   periodChoiceSelected: { borderColor: Colors.primary, backgroundColor: Colors.tertiary },
   unavailableChoice: { opacity: 0.55 },
   periodTitle: { color: Colors.textPrimary, fontSize: 15, fontWeight: '800' },
   periodTitleSelected: { color: Colors.primary },
   periodCaption: { color: Colors.textSecondary, fontSize: 11, lineHeight: 15, marginTop: 3 },
+  periodSavings: { color: Colors.primary, fontSize: 12, lineHeight: 16, fontWeight: '900', marginTop: 2 },
   priceBlock: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', marginTop: 17 },
   price: { color: Colors.primary, fontSize: 28, lineHeight: 34, fontWeight: '900' },
   pricePeriod: { color: Colors.textSecondary, fontSize: 14, marginLeft: 6 },

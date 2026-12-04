@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert,
-  ActivityIndicator, Linking,
+  ActivityIndicator, Linking, Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, Stack } from 'expo-router';
@@ -9,6 +9,7 @@ import Icon from '@expo/vector-icons/Ionicons';
 import { Colors } from '../src/theme';
 import { api } from '../src/api';
 import { useGoogleBilling } from '../src/useGoogleBilling';
+import { usesGoogleCheckout } from '../src/googlePurchases';
 
 export default function ManageSubscription() {
   const router = useRouter();
@@ -44,6 +45,8 @@ export default function ManageSubscription() {
   const familyBeneficiary = status?.is_billing_owner === false && isPaid;
   const cancellingAtEnd = !!status?.cancel_at_period_end;
   const tiers = status?.silver_gold;
+  const canOfferNewPurchase = Platform.OS !== 'android'
+    || (tiers?.available ? !!tiers.can_purchase : usesGoogleCheckout(status));
   const tierPlanName = tiers?.tier === 'silver' ? 'Silver Plan'
     : tiers?.tier === 'gold' ? 'Gold Plan' : null;
   const providerGrace = tiers?.financial_state === 'provider_grace';
@@ -109,7 +112,7 @@ export default function ManageSubscription() {
     }
   };
 
-  const onUpgrade = () => router.push('/upgrade');
+  const onUpgrade = () => { if (canOfferNewPurchase) router.push('/upgrade'); };
 
   const onOpenStripePortal = async () => {
     if (busy) return;
@@ -314,7 +317,7 @@ export default function ManageSubscription() {
           </TouchableOpacity>
         )}
 
-        {!isPaid && (
+        {!isPaid && canOfferNewPurchase && (
           <TouchableOpacity
             testID="subscription-upgrade-cta"
             onPress={onUpgrade}
@@ -323,6 +326,13 @@ export default function ManageSubscription() {
           >
             <Text style={styles.primaryBtnText}>Upgrade to Family Plan</Text>
           </TouchableOpacity>
+        )}
+
+        {!isPaid && !canOfferNewPurchase && (
+          <Text testID="subscription-purchases-unavailable" style={styles.planSub}>
+            New subscriptions use Google Play. Subscription options are not available right now.
+            Your existing access and records are unchanged.
+          </Text>
         )}
 
         {isPaid && !googleOwned && !familyBeneficiary && !cancellingAtEnd && (

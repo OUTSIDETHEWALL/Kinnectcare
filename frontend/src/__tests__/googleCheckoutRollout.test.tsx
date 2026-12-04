@@ -34,6 +34,7 @@ jest.mock('react-native', () => ({
   Platform: { OS: 'android' }, NativeModules: { RNPurchases: { setupPurchases: jest.fn() } },
   View: 'View', Text: 'Text', Image: 'Image', ScrollView: 'ScrollView', TouchableOpacity: 'TouchableOpacity',
   ActivityIndicator: 'Spinner', StyleSheet: { create: (x: any) => x },
+  useWindowDimensions: () => ({ width: 420, height: 900, fontScale: 1, scale: 1 }),
   Linking: { openURL: jest.fn() }, Alert: { alert: jest.fn() },
 }));
 jest.mock('expo-router', () => ({
@@ -108,18 +109,40 @@ test('tier review state preserves management and shows an explicit review messag
 });
 
 test.each(['integration', 'client-purchase', 'server-purchase'])(
-  '%s disabled preserves the existing Android Stripe checkout end to end', async flag => {
+  '%s disabled cannot restore Android Stripe offers or checkout', async flag => {
     if (flag === 'integration') process.env.EXPO_PUBLIC_GOOGLE_BILLING_ENABLED = 'false';
     if (flag === 'client-purchase') process.env.EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED = 'false';
     if (flag === 'server-purchase') mockStatus.mockResolvedValue({ plan: 'free', google_billing: { purchases_enabled: false } });
     await mount();
-    const button = tree.root.findByProps({ testID: 'upgrade-cta-annual' });
-    await act(async () => { await button.props.onPress(); });
-    expect(mockCheckout).toHaveBeenCalledWith('kinnship://upgrade', 'year');
-    expect(mockBrowser).toHaveBeenCalledWith('https://checkout.example.test/session', 'kinnship://upgrade');
+    expect(tree.root.findAllByProps({ testID: 'upgrade-cta-annual' })).toHaveLength(0);
+    expect(tree.root.findAllByProps({ testID: 'upgrade-cta-monthly' })).toHaveLength(0);
+    expect(tree.root.findAllByProps({ testID: 'android-stripe-retired' })).toHaveLength(1);
+    expect(mockCheckout).not.toHaveBeenCalled();
+    expect(mockBrowser).not.toHaveBeenCalled();
     expect(mockPurchase).not.toHaveBeenCalled();
   },
 );
+
+test('failed plan loading does not advertise fallback prices or Stripe checkout', async () => {
+  mockStatus.mockRejectedValueOnce(new Error('Network disconnected'));
+  await mount();
+  expect(tree.root.findAllByProps({ testID: 'upgrade-load-error' })).toHaveLength(1);
+  expect(tree.root.findAllByProps({ testID: 'android-stripe-retired' })).toHaveLength(1);
+  const text = JSON.stringify(tree.toJSON());
+  expect(text).not.toContain('$11.99');
+  expect(text).not.toContain('$99.99');
+  expect(text).not.toContain('Powered by Stripe');
+  expect(mockCheckout).not.toHaveBeenCalled();
+  expect(mockBrowser).not.toHaveBeenCalled();
+});
+
+test('unpaid non-eligible Android management has no legacy purchase prompt', async () => {
+  mockStatus.mockResolvedValue({ plan: 'free', google_billing: { purchases_enabled: false } });
+  await act(async () => { tree = TestRenderer.create(<Manage />); });
+  expect(tree.root.findAllByProps({ testID: 'subscription-upgrade-cta' })).toHaveLength(0);
+  expect(tree.root.findAllByProps({ testID: 'subscription-purchases-unavailable' })).toHaveLength(1);
+  expect(mockCheckout).not.toHaveBeenCalled();
+});
 
 test('explicit two-sided Google rollout uses store purchase and never Stripe', async () => {
   await mount();

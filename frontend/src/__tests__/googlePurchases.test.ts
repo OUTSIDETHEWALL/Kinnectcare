@@ -32,7 +32,11 @@ function tierCatalog(canPurchase = true) {
   const packages = (['silver', 'gold'] as const).flatMap(tier =>
     (['month', 'year'] as const).map(period => ({
       identifier: `${tier}_${period}`,
-      product: { identifier: `synthetic_${tier}:${period}`, priceString: `${tier}-${period}-localized` },
+      product: {
+        identifier: `synthetic_${tier}:${period}`, priceString: `${tier}-${period}-localized`,
+        price: tier === 'silver' ? (period === 'month' ? 4.99 : 49.99) : (period === 'month' ? 9.99 : 99.99),
+        currencyCode: 'USD',
+      },
     })));
   const silver_gold = {
     available: true, can_purchase: canPurchase, offering_id: 'tiers',
@@ -91,6 +95,9 @@ test('tier plans use the explicitly mapped offering and localized SDK prices, no
   expect(plans).toHaveLength(4);
   expect(plans.map(p => p.price)).toEqual([
     'silver-month-localized', 'silver-year-localized', 'gold-month-localized', 'gold-year-localized',
+  ]);
+  expect(plans.map(p => [p.amount, p.currencyCode])).toEqual([
+    [4.99, 'USD'], [49.99, 'USD'], [9.99, 'USD'], [99.99, 'USD'],
   ]);
   expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
 });
