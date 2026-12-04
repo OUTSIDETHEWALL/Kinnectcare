@@ -63,6 +63,7 @@ import google_billing_routes
 import family_group as fg
 import sos_history as sh
 import sos_location_snapshot as sos_location
+import sos_emergency_refresh
 import account_deletion as account_cleanup
 import family_write_fence as fw
 import invitation_presentation
@@ -6670,7 +6671,10 @@ async def _authenticate_location_refresh(
 
 
 @api_router.post("/members/{member_id}/request-location-refresh")
-async def request_location_refresh(member_id: str, current=Depends(_authenticate_location_refresh)):
+async def request_location_refresh(
+    member_id: str, current=Depends(_authenticate_location_refresh),
+    sos_alert_id: Optional[str] = None,
+):
     """v1.3.0 — sends a silent data push to the target member's device
     asking it to upload a fresh GPS fix.  This bypasses Android Doze /
     Samsung One UI App-Standby throttling on the location task because
@@ -6718,6 +6722,24 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
         )
         return {"ok": True, "skipped": skipped, "request_id": request_id}
 
+    emergency = None
+    if sos_alert_id is not None:
+        emergency = await sos_emergency_refresh.reserve(
+            db, caller_id, family_id, sos_alert_id, member_id,
+        )
+        if emergency.get("skipped"):
+            trace["push_skipped_reason"] = emergency["skipped"]
+            logger.info(
+                f"[refresh-pipeline] STAGE=push_skipped reason={emergency['skipped']} "
+                f"request_id={request_id} alert_id={sos_alert_id}"
+            )
+            return {"ok": True, "request_id": request_id, **emergency}
+        trace["sos_alert_id"] = sos_alert_id
+        logger.info(
+            f"[refresh-pipeline] STAGE=emergency_reserved request_id={request_id} "
+            f"alert_id={sos_alert_id}"
+        )
+
     import time as _t
     now = _t.time()
     last = _REFRESH_PUSH_THROTTLE.get(member_id, 0)
@@ -6741,7 +6763,7 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
     # the actual GPS timestamp so the user knows when to expect
     # the update.
     REFRESH_THROTTLE_S = 300  # 5 minutes
-    if (now - last) < REFRESH_THROTTLE_S:
+    if emergency is None and (now - last) < REFRESH_THROTTLE_S:
         trace["push_skipped_reason"] = "throttled"
         logger.info(
             f"[refresh-pipeline] STAGE=push_skipped reason=throttled "
@@ -6754,7 +6776,8 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
             "retry_in_s": int(REFRESH_THROTTLE_S - (now - last)),
             "request_id": request_id,
         }
-    _REFRESH_PUSH_THROTTLE[member_id] = now
+    if emergency is None:
+        _REFRESH_PUSH_THROTTLE[member_id] = now
     if not tokens:
         trace["push_skipped_reason"] = "no_tokens"
         logger.info(
@@ -6774,36 +6797,41 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
         )
         send_started_at = datetime.now(timezone.utc)
         import deletion_delivery as dd
-        send_result = await dd.run(db, lambda: send_expo_push_with_tickets(
-            tokens=tokens,
-            title="",
-            body="",
-            data={
-                "type": "request_location_refresh",
-                "member_id": member_id,
-                "_contentAvailable": True,   # iOS silent push hint
-                # v1.3.2 — use the dedicated IMPORTANCE_MIN channel
-                # registered by the frontend.  Channel name bumped to
-                # `silent_v2` to force Android to re-create the channel
-                # at the lowest possible importance on devices that had
-                # the old `silent` channel cached at a higher level.
-                "channelId": "silent_v2",
-                "_sentAt": now,
-                "_requestId": request_id,
-                "_source_tag": "refresh",
-            },
-            sound="",
-            # Recovery pushes must be high priority. Android may defer a
-            # normal-priority data message indefinitely while the app is in
-            # Doze/App Standby — exactly when this recovery path is needed.
-            #
-            # The historical reason for using normal priority was a transient
-            # blank "K" notification on some OEMs. expo_push.py now prevents
-            # that at the FCM protocol boundary: data-only messages omit
-            # title, body, and top-level channelId, so there is no notification
-            # payload for Android to render even when priority is high.
-            priority="high",
-        ), user_ids=[caller_id, target_user_id], data={"member_id": member_id}, operation_key=f"refresh:{request_id}")
+        async def send_refresh():
+            fresh_tokens = tokens
+            if emergency is not None:
+                async with asyncio.timeout(5):
+                    user_id, fresh_tokens, denied = await _refresh_authority(
+                        member_id, caller_id, family_id,
+                    )
+                    if (denied or user_id != emergency["user_id"]
+                            or not await sos_emergency_refresh.validate(
+                                db, caller_id, family_id, emergency,
+                            )):
+                        return None
+            return await send_expo_push_with_tickets(
+                tokens=fresh_tokens,
+                title="",
+                body="",
+                data={
+                    "type": "request_location_refresh",
+                    "member_id": member_id,
+                    "_contentAvailable": True,   # iOS silent push hint
+                    # Existing data-only transport; no channel recreation.
+                    "channelId": "silent_v2",
+                    "_sentAt": now,
+                    "_requestId": request_id,
+                    "_source_tag": "sos_gps_refresh" if emergency is not None else "refresh",
+                },
+                sound="",
+                # Keep recovery high-priority and strictly data-only. The
+                # sender strips notification fields at the FCM boundary.
+                priority="high",
+            )
+        send_result = await dd.run(
+            db, send_refresh, user_ids=[caller_id, target_user_id],
+            data={"member_id": member_id}, operation_key=f"refresh:{request_id}",
+        )
         if send_result is None:
             trace["push_skipped_reason"] = "account_changed_or_delivery_active"
             return {"ok": True, "sent_to": 0, "request_id": request_id, "skipped": trace["push_skipped_reason"]}
@@ -6878,6 +6906,11 @@ async def request_location_refresh(member_id: str, current=Depends(_authenticate
     except Exception:
         logger.warning(f"[refresh-pipeline] STAGE=push_error request_id={request_id}")
         trace["push_skipped_reason"] = "push_error"
+        if emergency is not None:
+            # An authority change, expired lease or failed transport is not
+            # evidence of a GPS wake. Preserve legacy normal-refresh behavior.
+            return {"ok": True, "sent_to": 0, "request_id": request_id,
+                    "skipped": "emergency_unavailable"}
     return {"ok": True, "sent_to": len(tokens), "request_id": request_id}
 
 

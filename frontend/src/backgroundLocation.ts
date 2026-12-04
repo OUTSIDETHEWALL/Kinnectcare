@@ -548,6 +548,12 @@ export async function stopBackgroundLocation(): Promise<boolean> {
  */
 let sosWatchdog: ReturnType<typeof setTimeout> | null = null;
 export async function beginSosBoost(): Promise<void> {
+  if (locationEngine.isAvailable()) {
+    // SOS was already accepted; acquisition cannot gate its fanout. Reuse
+    // guarded native acquisition/upload, never competing legacy tracking.
+    await locationEngine.requestFreshLocation('sos', 'explicit');
+    return;
+  }
   await setSosActive(true);
   const memberId = await readMemberId();
   if (memberId) {
