@@ -1,10 +1,11 @@
-"""Opt-in integration. No activation writer, provider setup or safety paywall.
+"""Opt-in integration. No provider setup or safety paywall.
 
 Two independent guards are required: the server switch and an already active,
 reviewed DB policy with an explicit family cohort. Missing guard => legacy path.
 """
 from datetime import datetime, timezone
 import os
+import billing_environment as environments
 
 from fastapi import HTTPException
 
@@ -23,10 +24,22 @@ def enabled():
     return os.getenv("SILVER_GOLD_BILLING_ENABLED") == "true"
 
 
-async def policy(db, family_id, *, at=None):
+async def policy(db, family_id, *, at=None, environment=None):
     if not enabled():
         return None
-    row = await db.billing_policy_state.find_one({"id": "silver_gold_v1"})
+    row = None
+    if environments.isolated() and environment != "production":
+        sandbox = await db.billing_policy_state.find_one({"id": "silver_gold_sandbox_v1"})
+        if sandbox and sandbox.get("state") == "active" and family_id in sandbox.get("family_ids", []):
+            users, families = environments.cohort()
+            if (family_id not in families or not sandbox.get("user_ids")
+                    or not set(sandbox["user_ids"]) <= users):
+                raise HTTPException(403, "Sandbox policy approval changed")
+            row = sandbox
+    if row is None:
+        if environments.isolated() and environment == "sandbox":
+            return None
+        row = await db.billing_policy_state.find_one({"id": "silver_gold_v1"})
     if not row or row.get("state") != "active":
         return None
     cohort = row.get("family_ids")
@@ -35,10 +48,13 @@ async def policy(db, family_id, *, at=None):
     if family_id not in cohort:
         return None
     current = at or now()
+    sandbox_policy = row.get("id") == "silver_gold_sandbox_v1"
+    activated = row.get("sandbox_activated_at") if sandbox_policy else row.get("activation_at")
     if (
-        utc(row.get("activation_at")) is None or utc(row["activation_at"]) > current
+        utc(activated) is None or utc(activated) > current
         or type(row.get("revision")) is not int or row["revision"] < 1
         or row.get("environment") not in ("sandbox", "production")
+        or (sandbox_policy and (row.get("environment") != "sandbox" or "activation_at" in row))
         or not isinstance(row.get("offering_id"), str) or not row["offering_id"]
     ):
         raise HTTPException(503, "Tier billing configuration needs review.")
@@ -83,8 +99,8 @@ async def resolve(tx, family_id, *, at=None, persist=False):
     # silently revoke an existing paid non-owner during a tier migration.
     legacy = [u for u in users if billing.is_paid(u)]
     review = any(u["id"] != owner_id for u in legacy)
-    baseline = grandfather_eligibility(owner, config["activation_at"], at=current)
-    if persist:
+    baseline = grandfather_eligibility(owner, config.get("activation_at"), at=current)
+    if persist and config.get("id") != "silver_gold_sandbox_v1":
         for user in users:
             await repository.persist_grandfather(tx, family_id, user["id"], at=current)
     if legacy:
@@ -108,7 +124,9 @@ async def resolve(tx, family_id, *, at=None, persist=False):
             "policy": config, "needs_verification": False,
         }
     sponsor = next((u for u in users if u["id"] == state["sponsor_id"]), None)
-    if not sponsor or not google.allowed_account(sponsor, config["environment"]):
+    if (not sponsor or not google.allowed_account(sponsor, config["environment"])
+            or (config.get("id") == "silver_gold_sandbox_v1"
+                and sponsor["id"] not in config["user_ids"])):
         raise HTTPException(403, "Tier billing is restricted to the approved billing cohort.")
     grants = () if google.emergency_access_disabled() else await repository.authorized_tier_grants(
         tx, family_id, environment=config["environment"], at=current,
@@ -121,7 +139,7 @@ async def resolve(tx, family_id, *, at=None, persist=False):
     # during migration. Preserve the existing two-person baseline for review;
     # do not manufacture a permanent award for a different account.
     if capacity.member_limit == 0 and any(
-        grandfather_eligibility(u, config["activation_at"], at=current).member_limit == 2
+        grandfather_eligibility(u, config.get("activation_at"), at=current).member_limit == 2
         for u in users if u["id"] != owner_id
     ):
         capacity = Capacity("review_required", 2, True)
@@ -237,7 +255,8 @@ async def status(db, user_id, *, persist=False, refresh_expired=True):
         # REST is strictly OUTSIDE the family transaction. Existing shared
         # verification lease/cooldown protects concurrent boundary requests.
         sponsor = await db.users.find_one({"id": sponsor_id, "family_group_id": gid})
-        retry = utc((sponsor or {}).get("google_billing_retry_after"))
+        retry = utc(environments.state(
+            sponsor, environments.select(sponsor), "retry"))
         if not sponsor or (retry is not None and retry > now()):
             raise HTTPException(503, "Subscription verification is temporarily unavailable.")
         import google_billing as google
@@ -246,17 +265,20 @@ async def status(db, user_id, *, persist=False, refresh_expired=True):
     return payload
 
 
-async def verification_context(db, user):
+async def verification_context(db, user, *, environment=None):
     """Snapshot sponsor revision BEFORE the provider fetch, outside its lease."""
     if not enabled() or not user.get("family_group_id"):
         return None
     gid = user["family_group_id"]
-    config = await policy(db, gid)
-    if config is None:
+    config = await policy(db, gid, environment=environment)
+    if config is None or (environment is not None and config["environment"] != environment):
         return None
     async def action(tx):
         await fw.actor_in_family(tx, user["id"], gid)
         state = await repository.sponsor_state(tx, gid)
+        if (config.get("id") == "silver_gold_sandbox_v1"
+                and user["id"] not in config["user_ids"]):
+            return None
         return {"policy": config, "revision": state["revision"]} if state["sponsor_id"] == user["id"] else None
     return await fw.run(db, [gid], action)
 
@@ -291,7 +313,7 @@ def project(context, user, snapshot, google_config, *, at):
 
 
 async def persist_verification(tx, user, context, grants, google_config, *, at):
-    config = await policy(tx, user["family_group_id"])
+    config = await policy(tx, user["family_group_id"], environment=google_config["environment"])
     if config != context["policy"]:
         raise HTTPException(409, "Tier billing policy changed during verification.")
     import google_billing as google
@@ -303,4 +325,5 @@ async def persist_verification(tx, user, context, grants, google_config, *, at):
         sponsor_revision=context["revision"], environment=google_config["environment"], at=at,
         has_purchase=context.get("has_purchase", False),
     )
-    await repository.persist_grandfather(tx, user["family_group_id"], user["id"], at=at)
+    if config.get("id") != "silver_gold_sandbox_v1":
+        await repository.persist_grandfather(tx, user["family_group_id"], user["id"], at=at)

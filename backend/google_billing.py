@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import httpx
+import billing_environment as environments
 from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
@@ -75,10 +76,7 @@ def emergency_access_disabled():
 
 def approved_test_account(user):
     """New checkout requires BOTH approvals, even if environment is mis-set."""
-    users = {value.strip() for value in os.getenv("GOOGLE_BILLING_TEST_USER_IDS", "").split(",") if value.strip()}
-    families = {value.strip() for value in os.getenv("GOOGLE_BILLING_TEST_FAMILY_IDS", "").split(",") if value.strip()}
-    return bool(user and user.get("id") in users
-                and user.get("family_group_id") in families)
+    return environments.approved(user)
 
 
 def purchases_enabled(user=None):
@@ -89,7 +87,7 @@ def purchases_enabled(user=None):
     if os.getenv("GOOGLE_BILLING_PURCHASES_ENABLED") != "true":
         return False
     try:
-        settings()
+        settings(user=user)
         return True
     except HTTPException:
         return False
@@ -103,7 +101,7 @@ def controls(user=None):
     }
 
 
-def settings(require_reconciliation=True):
+def settings(require_reconciliation=True, *, user=None, environment=None):
     """Configuration is explicit; no test-store or unverified catalog fallback."""
     values = {k: os.getenv(k, "").strip() for k in (
         "REVENUECAT_PROJECT_ID", "REVENUECAT_GOOGLE_APP_ID",
@@ -114,9 +112,15 @@ def settings(require_reconciliation=True):
         raise HTTPException(503, "Google billing is not enabled and configured")
     if os.getenv("GOOGLE_BILLING_ORIGINAL_OWNER_CONFIRMED") != "true":
         raise HTTPException(503, "Original-purchaser restoration must be confirmed before activation")
-    values["environment"] = os.getenv("GOOGLE_BILLING_ENVIRONMENT", "production")
+    selected = environments.select(user)
+    values["environment"] = selected if environment is None else environment
     if values["environment"] not in ("sandbox", "production"):
         raise HTTPException(503, "Invalid Google billing environment")
+    if environment is not None:
+        if not environments.isolated() and environment != selected:
+            raise HTTPException(403, "Billing environment is not enabled")
+        if environment == "sandbox" and not approved_test_account(user):
+            raise HTTPException(403, "Sandbox billing is restricted to approved test accounts and families")
     return values
 
 
@@ -138,23 +142,28 @@ def millis(value):
 def google_access(user, at=None):
     if emergency_access_disabled():
         return False
-    sub = (user or {}).get("google_subscription") or {}
-    if not allowed_account(user, sub.get("environment")):
-        return False
-    expiry = sub.get("access_until")
-    if isinstance(expiry, datetime) and expiry.tzinfo is None:
-        expiry = expiry.replace(tzinfo=timezone.utc)
-    return sub.get("verified") is True and isinstance(expiry, datetime) and expiry > (at or now())
+    user = user or {}
+    candidates = [user.get("google_subscription") or {}]
+    candidates.extend((user.get("google_subscriptions_v1") or {}).values())
+    return any(
+        isinstance(sub, dict) and environments.usable(user, sub)
+        and sub.get("verified") is True and utc(sub.get("access_until")) is not None
+        and utc(sub["access_until"]) > (at or now()) for sub in candidates
+    )
 
 
 def owns_purchase(user):
-    sub = (user or {}).get("google_subscription") or {}
+    user = user or {}
+    sub = environments.management_subscription(user)
     # An empty successful lookup is NOT ownership. product_identifier supports
     # mirrors written by the first draft without inventing a second purchaser.
     legacy = sub.get("verified") is True and bool(sub.get("has_purchase") or sub.get("product_identifier"))
     mirrors = (user or {}).get("tier_billing_v1") or {}
-    return legacy or any(isinstance(m, dict) and m.get("has_purchase") is True
-                         for m in mirrors.values())
+    production = environments.subscription(user, "production")
+    return legacy or bool(production.get("verified") and (
+        production.get("has_purchase") or production.get("product_identifier")
+    )) or any(isinstance(m, dict) and m.get("has_purchase") is True
+              and allowed_account(user, env) for env, m in mirrors.items())
 
 
 async def identity(db, user_id):
@@ -277,31 +286,39 @@ def projection(config, app_user_id, subs, entitlements, products, at=None):
     return grant, chains
 
 
-async def reconcile(db, user_id, client=None, access_observation=None):
-    config = settings()
+async def reconcile(db, user_id, client=None, access_observation=None, *, environment=None):
     user = await db.users.find_one({"id": user_id})
     if not user:
         raise HTTPException(401, "Account unavailable")
+    config = settings(user=user, environment=environment)
+    environment = config["environment"]
+    paths = environments.paths(environment)
     if not allowed_account(user, config["environment"]):
         raise HTTPException(403, "Sandbox billing is restricted to approved test accounts and families")
     app_user_id = await identity(db, user_id)
     import tier_billing_runtime as tiers
-    tier_context = await tiers.verification_context(db, {**user, "google_billing_id": app_user_id})
+    tier_context = await tiers.verification_context(
+        db, {**user, "google_billing_id": app_user_id}, environment=environment,
+    )
     token = str(uuid.uuid4())
     at = now()
     lease_filter = {"id": user_id, "google_billing_id": app_user_id, "$or": [
-            {"google_billing_lock.until": {"$lt": at}},
-            {"google_billing_lock": {"$exists": False}},
+            {paths["lock"] + ".until": {"$lt": at}},
+            {paths["lock"]: {"$exists": False}},
         ]}
     if access_observation is not None:
         # Another process may publish/unlock after the boundary caller's read.
         # Compare the exact observed mirror/cooldown atomically with acquisition;
         # a newer result must be reread, not followed by another provider call.
-        lease_filter["google_subscription"] = access_observation.get("google_subscription")
-        lease_filter["google_billing_retry_after"] = access_observation.get("google_billing_retry_after")
+        if environments.isolated():
+            lease_filter[paths["mirror"]] = (
+                access_observation.get("google_subscriptions_v1") or {}).get(environment)
+        else:
+            lease_filter["google_subscription"] = access_observation.get("google_subscription")
+        lease_filter[paths["retry"]] = environments.state(access_observation, environment, "retry")
     lease = await db.users.find_one_and_update(
         lease_filter,
-        {"$set": {"google_billing_lock": {"token": token, "until": at + timedelta(minutes=2)}}},
+        {"$set": {paths["lock"]: {"token": token, "until": at + timedelta(minutes=2)}}},
         return_document=ReturnDocument.AFTER,
     )
     if not lease:
@@ -322,38 +339,48 @@ async def reconcile(db, user_id, client=None, access_observation=None):
             )
             chains.update(tier_chains)
             tier_context["has_purchase"] = bool(tier_chains)
-        settings()  # A reconciliation pause during a provider await fences writes.
-        if not allowed_account(user, config["environment"]):
-            raise HTTPException(403, "Sandbox billing approval changed")
-        for chain in sorted(chains):
-            key = hashlib.sha256((config["REVENUECAT_GOOGLE_APP_ID"] + ":" +
-                                  config["environment"] + ":" + chain).encode()).hexdigest()
-            try:
-                await db.google_purchase_owners.update_one(
-                    {"_id": key}, {"$setOnInsert": {"user_id": user_id, "created_at": now()}}, upsert=True,
-                )
-            except DuplicateKeyError:
-                pass
-            owner = await db.google_purchase_owners.find_one({"_id": key})
-            if not owner or owner["user_id"] != user_id:
-                raise HTTPException(409, "Purchase is already bound to another account")
+        settings(user=user, environment=environment)
         async def persist(database):
+            fresh = await database.users.find_one({"id": user_id})
+            if not fresh or fresh.get("family_group_id") != user.get("family_group_id"):
+                raise HTTPException(409, "Account changed during verification; retry")
+            if settings(user=fresh, environment=environment) != config:
+                raise HTTPException(409, "Billing configuration changed during verification")
+            for chain in sorted(chains):
+                key = hashlib.sha256((config["REVENUECAT_GOOGLE_APP_ID"] + ":" +
+                                      environment + ":" + chain).encode()).hexdigest()
+                try:
+                    await database.google_purchase_owners.update_one(
+                        {"_id": key}, {"$setOnInsert": {
+                            "user_id": user_id, "created_at": now(), "environment": environment,
+                        }}, upsert=True,
+                    )
+                except DuplicateKeyError:
+                    pass
+                owner = await database.google_purchase_owners.find_one({"_id": key})
+                if not owner or owner["user_id"] != user_id:
+                    raise HTTPException(409, "Purchase is already bound to another account")
             if tier_context is not None:
                 await tiers.persist_verification(
                     database, user, tier_context, tier_grants, config, at=observed_at,
                 )
             checks = [next_check(grant, now())]
             checks.extend(next_check(asdict(g), now()) for g in tier_grants)
+            if environments.isolated():
+                grant.update(account_id=user_id, family_id=user.get("family_group_id"))
+            changes = {paths["mirror"]: grant, paths["next"]: min(checks)}
+            # Older clients/readers still see the PRODUCTION mirror only.
+            if environments.isolated() and environment == "production":
+                changes["google_subscription"] = grant
             result = await database.users.update_one(
                 {"id": user_id, "google_billing_id": app_user_id,
                  "family_group_id": user.get("family_group_id"),
-                 "google_billing_lock.token": token, "google_billing_lock.until": {"$gt": now()}},
-                {"$set": {"google_subscription": grant, "google_billing_next_check": min(checks)},
-                 "$unset": {"google_billing_retry_after": ""}},
+                 paths["lock"] + ".token": token, paths["lock"] + ".until": {"$gt": now()}},
+                {"$set": changes, "$unset": {paths["retry"]: ""}},
             )
             if result.matched_count != 1:
                 raise HTTPException(409, "Account changed during verification; retry")
-        if tier_context is None:
+        if tier_context is None and not (environments.isolated() and user.get("family_group_id")):
             await persist(db)
         else:
             import family_write_fence as fw
@@ -366,8 +393,8 @@ async def reconcile(db, user_id, client=None, access_observation=None):
         # successful provider response. This shared cooldown also fences other
         # processes' access-boundary requests after a failed verification.
         await db.users.update_one(
-            {"id": user_id, "google_billing_lock.token": token},
-            {"$set": {"google_billing_retry_after": now() + timedelta(seconds=RETRY_SECONDS)}},
+            {"id": user_id, paths["lock"] + ".token": token},
+            {"$set": {paths["retry"]: now() + timedelta(seconds=RETRY_SECONDS)}},
         )
         log.warning("Google billing verification deferred reason=%s", type(exc).__name__)
         if isinstance(exc, HTTPException):
@@ -375,13 +402,13 @@ async def reconcile(db, user_id, client=None, access_observation=None):
         raise HTTPException(503, "Subscription verification temporarily unavailable; retry shortly") from None
     finally:
         await db.users.update_one(
-            {"id": user_id, "google_billing_lock.token": token}, {"$unset": {"google_billing_lock": ""}},
+            {"id": user_id, paths["lock"] + ".token": token}, {"$unset": {paths["lock"]: ""}},
         )
 
 
 def needs_access_check(user):
     """Only previously verified purchasers can trigger boundary reads."""
-    sub = (user or {}).get("google_subscription") or {}
+    sub = environments.subscription(user)
     return (reconciliation_enabled() and not emergency_access_disabled()
             and allowed_account(user, sub.get("environment"))
             # Tier access has its own bounded mirror/boundary verification;
@@ -402,16 +429,17 @@ async def _refresh_expired(db, user_id, family_id):
         if not needs_access_check(fresh):
             return fresh
         at = now()
-        sub = fresh.get("google_subscription") or {}
+        environment = environments.select(fresh)
+        sub = environments.subscription(fresh, environment)
         checked, expiry = utc(sub.get("checked_at")), utc(sub.get("access_until"))
         # A recent authoritative negative result is cacheable; a check just
         # BEFORE expiry must not hide a renewal just AFTER that boundary.
         if checked and expiry and checked >= expiry and at - checked < timedelta(seconds=RETRY_SECONDS):
             return fresh
-        retry = utc(fresh.get("google_billing_retry_after"))
+        retry = utc(environments.state(fresh, environment, "retry"))
         if retry and retry > at:
             raise HTTPException(503, "Subscription verification temporarily unavailable; retry shortly")
-        lock_until = utc((fresh.get("google_billing_lock") or {}).get("until"))
+        lock_until = utc((environments.state(fresh, environment, "lock") or {}).get("until"))
         if lock_until and lock_until > at:
             await asyncio.sleep(0.1)
             continue
@@ -442,7 +470,7 @@ async def refresh_for_access(db, user):
     """
     if not needs_access_check(user):
         return user
-    key = (id(db), user["id"], user.get("family_group_id"))
+    key = (id(db), user["id"], user.get("family_group_id"), environments.select(user))
     task = _access_checks.get(key)
     if task is None:
         task = asyncio.create_task(_refresh_expired(db, user["id"], user.get("family_group_id")))
@@ -502,8 +530,11 @@ async def receive_webhook(db, raw, authorization, signature):
         raise HTTPException(400, "Invalid webhook event ID")
     if event.get("app_id") != config["REVENUECAT_GOOGLE_APP_ID"]:
         raise HTTPException(400, "Unexpected webhook app")
-    if not isinstance(event.get("environment"), str) or event["environment"].lower() != config["environment"]:
+    event_environment = event.get("environment")
+    accepted_environments = {"sandbox", "production"} if environments.isolated() else {config["environment"]}
+    if not isinstance(event_environment, str) or event_environment.lower() not in accepted_environments:
         raise HTTPException(400, "Unexpected webhook environment")
+    event_environment = event_environment.lower()
     # Do not store the full webhook (attributes can contain arbitrary PII).
     if not isinstance(app_user_id, str) or not 0 < len(app_user_id) <= 1500:
         raise HTTPException(400, "Missing purchaser identity")
@@ -511,9 +542,19 @@ async def receive_webhook(db, raw, authorization, signature):
         raise HTTPException(400, "Missing webhook event type")
     if event["type"] not in LIFECYCLE_EVENTS:
         return {"accepted": True, "ignored": True}
+    if environments.isolated() and event_environment == "sandbox":
+        purchaser = await db.users.find_one({"google_billing_id": app_user_id})
+        if not approved_test_account(purchaser):
+            raise HTTPException(403, "Sandbox webhook is outside the approved cohort")
+    event_key = event_id
+    if environments.isolated():
+        event_key = hashlib.sha256(
+            (config["REVENUECAT_GOOGLE_APP_ID"] + ":" + event_environment + ":" + event_id).encode()
+        ).hexdigest()
     try:
         await db.google_billing_events.insert_one({
-            "_id": event_id, "app_user_id": app_user_id, "received_at": now(),
+            "_id": event_key, "app_user_id": app_user_id, "received_at": now(),
+            "event_id": event_id, "environment": event_environment,
             "event_type": str(event.get("type", "UNKNOWN"))[:80],
             "done": False, "next_attempt": now(), "attempts": 0,
         })
@@ -531,14 +572,20 @@ async def sweep(db):
         user = await db.users.find_one({"google_billing_id": event["app_user_id"]})
         try:
             if user:
-                if user["id"] not in processed:
+                environment = event.get("environment")
+                if environment is None and not environments.isolated():
+                    environment = settings(user=user)["environment"]
+                if environment not in ("sandbox", "production"):
+                    raise HTTPException(409, "Legacy webhook environment requires review")
+                key = (user["id"], environment)
+                if key not in processed:
                     try:
-                        await reconcile(db, user["id"])
-                        processed[user["id"]] = True
+                        await reconcile(db, user["id"], environment=environment)
+                        processed[key] = True
                     except Exception:
-                        processed[user["id"]] = False
+                        processed[key] = False
                         raise
-                if not processed[user["id"]]:
+                if not processed[key]:
                     raise HTTPException(503, "Verification deferred")
             # Unknown IDs never grant access; keep retrying for binding races.
             else:
@@ -550,21 +597,25 @@ async def sweep(db):
                  "$set": {"next_attempt": now() + timedelta(seconds=30)}},
             )
             log.warning("Google billing inbox reconciliation deferred")
-    async for user in db.users.find({
-        "google_billing_id": {"$exists": True}, "$or": [
-            {"google_billing_next_check": {"$lte": now()}},
-            {"google_billing_next_check": {"$exists": False}},
-        ],
-    }).limit(25):
-        if user["id"] in processed:
-            continue
-        try:
-            await reconcile(db, user["id"])
-        except Exception:
-            log.warning("Google billing periodic reconciliation deferred")
-            await db.users.update_one({"id": user["id"]}, {"$set": {
-                "google_billing_next_check": now() + timedelta(seconds=30),
-            }})
+    cycles = ("production", "sandbox") if environments.isolated() else (settings()["environment"],)
+    for environment in cycles:
+        paths = environments.paths(environment)
+        query = {"google_billing_id": {"$exists": True}, "$or": [
+            {paths["next"]: {"$lte": now()}}, {paths["next"]: {"$exists": False}},
+        ]}
+        if environments.isolated() and environment == "sandbox":
+            users, families = environments.cohort()
+            query.update({"id": {"$in": sorted(users)}, "family_group_id": {"$in": sorted(families)}})
+        async for user in db.users.find(query).limit(25):
+            if (user["id"], environment) in processed:
+                continue
+            try:
+                await reconcile(db, user["id"], environment=environment)
+            except Exception:
+                log.warning("Google billing periodic reconciliation deferred")
+                await db.users.update_one({"id": user["id"]}, {"$set": {
+                    paths["next"]: now() + timedelta(seconds=30),
+                }})
 
 
 async def worker(db):

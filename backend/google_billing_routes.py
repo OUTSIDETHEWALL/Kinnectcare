@@ -17,10 +17,10 @@ def router(db, get_current_user):
 
     @routes.post("/billing/google/identity")
     async def get_identity(payload: EmptyBody, current=Depends(get_current_user)):
-        config = google.settings()
         fresh = await db.users.find_one({"id": current["id"]})
         if not fresh:
             raise HTTPException(401, "Account unavailable")
+        config = google.settings(user=fresh)
         if not google.allowed_account(fresh, config["environment"]):
             raise HTTPException(403, "Sandbox billing is restricted to approved test accounts and families")
         # Renewal/restoration must remain available; only purchase is blocked.
@@ -33,6 +33,7 @@ def router(db, get_current_user):
             "user_id": current["id"], "app_user_id": app_user_id,
             "can_purchase": purchase_available and not paid and tier_status is None,
             "purchases_enabled": purchase_available,
+            "billing_environment": config["environment"],
             "products": {"month": config["GOOGLE_MONTHLY_PRODUCT"],
                          "year": config["GOOGLE_ANNUAL_PRODUCT"]},
             **({"silver_gold": tier_status} if tier_status is not None else {}),
