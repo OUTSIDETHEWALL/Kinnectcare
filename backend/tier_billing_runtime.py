@@ -188,16 +188,32 @@ async def status(db, user_id, *, persist=False, refresh_expired=True):
         grants = result["grants"]
         best = max(grants, key=lambda g: ({"silver": 3, "gold": 9}[g.tier], g.access_until),
                    default=None)
+        replacement = bool(
+            result["policy"].get("replacements_enabled") is True
+            and result["sponsor_id"] == user_id and len(grants) == 1
+            and best.provider_status in ("active", "trialing")
+            and best.verification_mode == "paid_period" and not best.has_pending_change
+            and not capacity.requires_review and google.purchases_enabled(fresh)
+            and google.owns_purchase(fresh)
+        )
         payload = {
             "available": True, **capacity.status(count),
             "financial_state": result["financial_state"],
             "legacy_migration_review": result["legacy_migration_review"],
             "is_sponsor": result["sponsor_id"] == user_id,
             "sponsor_revision": result["sponsor_revision"],
-            # Plan replacements are intentionally blocked until store-tested.
+            # New purchases and explicitly enabled replacements are separate.
             "can_purchase": bool(result["sponsor_id"] == user_id and not grants
                                  and capacity.member_limit is not None
                                  and google.purchases_enabled(fresh)),
+            "can_replace": replacement,
+            "replacement_source": {
+                "store_identifier": best.product_identifier, "tier": best.tier,
+                "period": best.period, "provider_status": best.provider_status,
+                "has_pending_change": best.has_pending_change,
+                "current_period_end": utc(best.current_period_end) or utc(best.access_until),
+                "family_id": gid, "sponsor_revision": result["sponsor_revision"],
+            } if best and len(grants) == 1 else None,
             "offering_id": result["policy"]["offering_id"],
             "products": [{k: p[k] for k in ("tier", "period", "store_identifier", "package_id")}
                          for p in result["policy"]["products"]],

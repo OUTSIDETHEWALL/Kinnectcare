@@ -80,6 +80,103 @@ def provider(setup, evidence):
     return client
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["active", "trialing"])
+async def test_replacement_requires_explicit_policy_and_verified_original_sponsor(setup, status):
+    evidence = snapshot(setup)
+    evidence[0][0]["status"] = status
+    provider(setup, evidence)
+    await google.reconcile(setup.db, "owner")
+    state = await tiers.status(setup.db, "owner")
+    assert state["can_replace"] is False and state["can_purchase"] is False
+    await setup.db.billing_policy_state.update_one(
+        {"id": "silver_gold_v1"}, {"$set": {"replacements_enabled": True}})
+    state = await tiers.status(setup.db, "owner")
+    assert state["can_replace"] is True
+    assert state["replacement_source"]["provider_status"] == status
+    assert state["replacement_source"]["store_identifier"] == "synthetic_silver:month"
+    identity = await request(setup, "POST", "/billing/google/identity", body={})
+    assert identity.status_code == 200
+    assert identity.json()["can_purchase"] is False  # legacy clients cannot buy a second plan
+    assert identity.json()["silver_gold"]["can_replace"] is True
+    assert identity.json()["silver_gold"]["replacement_source"]["current_period_end"].endswith(("Z", "+00:00"))
+    await setup.db.users.insert_one({"id": "beneficiary", "family_group_id": "family"})
+    assert (await tiers.status(setup.db, "beneficiary"))["can_replace"] is False
+
+
+@pytest.mark.asyncio
+async def test_old_grant_without_new_provider_status_keeps_access_but_requires_refresh_to_replace(setup):
+    await setup.db.billing_policy_state.update_one(
+        {"id": "silver_gold_v1"}, {"$set": {"replacements_enabled": True}})
+    provider(setup, snapshot(setup))
+    await google.reconcile(setup.db, "owner")
+    await setup.db.users.update_one({"id": "owner"}, {"$unset": {
+        "tier_billing_v1.production.grants.0.provider_status": "",
+        "tier_billing_v1.production.grants.0.has_pending_change": "",
+    }})
+    state = await tiers.status(setup.db, "owner")
+    assert state["member_limit"] == 3 and state["can_replace"] is False
+    assert state["replacement_source"]["provider_status"] == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"pending_changes": {"status": "active"}},
+    {"pending_payment": True},
+    {"auto_renewal_status": "will_change_product"},
+    {"status": "in_grace_period"},
+])
+async def test_pending_or_grace_subscription_cannot_start_another_replacement(setup, change):
+    await setup.db.billing_policy_state.update_one(
+        {"id": "silver_gold_v1"}, {"$set": {"replacements_enabled": True}})
+    evidence = snapshot(setup)
+    evidence[0][0].update(change)
+    provider(setup, evidence)
+    await google.reconcile(setup.db, "owner")
+    state = await tiers.status(setup.db, "owner")
+    assert state["can_replace"] is False and state["can_purchase"] is False
+    assert state["member_limit"] == 3  # existing rights were not revoked
+
+
+@pytest.mark.asyncio
+async def test_deferred_downgrade_keeps_gold_then_restricts_growth_without_deleting_records(setup):
+    await setup.db.billing_policy_state.update_one(
+        {"id": "silver_gold_v1"}, {"$set": {"replacements_enabled": True}})
+    for i in range(4):
+        await setup.db.users.insert_one({"id": f"kept-{i}", "family_group_id": "family"})
+    await setup.db.alerts.insert_one({"id": "kept-sos", "type": "sos", "status": "active", "family_group_id": "family"})
+    await setup.db.medication_occurrences.insert_one({"id": "kept-dose", "user_id": "owner"})
+    evidence = snapshot(setup, tier="gold")
+    evidence[0][0]["auto_renewal_status"] = "will_change_product"
+    future = copy.deepcopy(evidence[0][0])
+    future.update(id="future-silver", product_id="future-product", status="active",
+                  starts_at=(setup.at + timedelta(days=30)).timestamp() * 1000,
+                  ends_at=(setup.at + timedelta(days=60)).timestamp() * 1000,
+                  current_period_ends_at=(setup.at + timedelta(days=60)).timestamp() * 1000,
+                  auto_renewal_status="will_renew",
+                  entitlements={"items": [{"id": "synthetic_ent_silver"}]})
+    evidence[0].append(future)
+    evidence[1].append({"entitlement_id": "synthetic_ent_silver", "expires_at": future["ends_at"]})
+    evidence[2]["future-product"] = {"app_id": "app_test", "store_identifier": "synthetic_silver:month"}
+    client = provider(setup, evidence)
+    await google.reconcile(setup.db, "owner")
+    before = await tiers.status(setup.db, "owner")
+    assert before["member_limit"] == 9 and before["can_replace"] is False
+    assert before["replacement_source"]["has_pending_change"] is True
+    later = setup.at + timedelta(days=31)
+    setup.monkeypatch.setattr(google, "now", lambda: later)
+    setup.monkeypatch.setattr(tiers, "now", lambda: later)
+    evidence[0][0]["gives_access"] = False
+    client.snapshot.return_value = evidence
+    await google.reconcile(setup.db, "owner")
+    after = await tiers.status(setup.db, "owner")
+    assert after["member_limit"] == 3 and after["over_capacity"] is True
+    assert after["member_count"] == before["member_count"]
+    assert await setup.db.alerts.count_documents({"id": "kept-sos", "status": "active"}) == 1
+    assert await setup.db.medication_occurrences.count_documents({"id": "kept-dose"}) == 1
+    assert (await setup.db.users.find_one({"id": "owner"}))["billing_grandfather_v1"]["eligible"] is True
+
+
 async def request(setup, method, path, *, account="owner", body=None):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://synthetic") as client:
         headers = {"x-synthetic-account": account} if account else {}

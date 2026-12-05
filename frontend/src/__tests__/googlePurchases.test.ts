@@ -5,6 +5,7 @@ const mockSDK = {
   configure: jest.fn(),
   setLogLevel: jest.fn(),
   LOG_LEVEL: { ERROR: 'ERROR' },
+  PRORATION_MODE: { IMMEDIATE_WITH_TIME_PRORATION: 1, IMMEDIATE_WITHOUT_PRORATION: 3, DEFERRED: 6 },
   getAppUserID: jest.fn(),
   logIn: jest.fn(),
   getOfferings: jest.fn(),
@@ -58,6 +59,28 @@ function tierCatalog(canPurchase = true) {
     current: { availablePackages: [monthly, annual] }, all: { tiers: { availablePackages: packages } },
   });
   return packages;
+}
+
+function replacementCatalog(tier: 'silver' | 'gold' = 'silver', providerStatus = 'active') {
+  const packages = tierCatalog(false);
+  const silver_gold = {
+    available: true, can_purchase: false, can_replace: true, offering_id: 'tiers',
+    replacement_source: {
+      store_identifier: `synthetic_${tier}:month`, tier, period: 'month',
+      provider_status: providerStatus, current_period_end: '2030-12-11T20:00:00Z',
+      family_id: 'synthetic-family', sponsor_revision: 1,
+    },
+    products: packages.map(p => ({
+      tier: p.identifier.startsWith('silver') ? 'silver' : 'gold',
+      period: p.identifier.endsWith('month') ? 'month' : 'year',
+      package_id: p.identifier, store_identifier: p.product.identifier,
+    })),
+  };
+  mockPost.mockImplementation(async (url: string) => ({
+    data: url.endsWith('identity') ? { ...binding, can_purchase: false, silver_gold } : backendStatus,
+  }));
+  mockSDK.getCustomerInfo.mockResolvedValue({ activeSubscriptions: [`synthetic_${tier}:month`] });
+  return { packages, silver_gold };
 }
 
 beforeEach(() => {
@@ -173,6 +196,93 @@ test('existing paid-tier replacement is disabled until store behavior is verifie
   tierCatalog(false);
   await expect(subject.purchaseGoogleTierPlan('silver_month', 'buyer', () => 'buyer')).rejects.toThrow('not currently authorized');
   expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['silver', 'gold_year', 1], ['gold', 'silver_month', 6], ['silver', 'silver_year', 3],
+] as const)('%s replacement to %s passes the original Google product and explicit mode %s', async (tier, target, mode) => {
+  const { packages } = replacementCatalog(tier);
+  addTrial(packages.find(p => p.identifier === target)!.product); // must NOT get a second trial
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  const chosen = displayed.find(p => p.id === target)!;
+  await subject.purchaseGoogleTierPlan(target, 'buyer', () => 'buyer', chosen.checkoutQuote);
+  expect(mockPost).toHaveBeenCalledWith('/billing/tiers/reconcile', {});
+  expect(mockSDK.purchaseSubscriptionOption).toHaveBeenCalledWith(
+    packages.find(p => p.identifier === target)!.product.subscriptionOptions[0],
+    { oldProductIdentifier: `synthetic_${tier}`, prorationMode: mode },
+  );
+  expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
+  expect(mockPost).toHaveBeenLastCalledWith('/billing/google/reconcile', {});
+});
+
+test('replacement permission withdrawn during authoritative refresh blocks native checkout', async () => {
+  const { silver_gold } = replacementCatalog();
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  mockPost.mockImplementation(async (url: string) => {
+    if (url === '/billing/tiers/reconcile') silver_gold.can_replace = false;
+    return { data: url.endsWith('identity') ? { ...binding, silver_gold } : backendStatus };
+  });
+  await expect(subject.purchaseGoogleTierPlan('gold_year', 'buyer', () => 'buyer', displayed[3].checkoutQuote))
+    .rejects.toThrow('not currently authorized');
+  expect(mockSDK.purchaseSubscriptionOption).not.toHaveBeenCalled();
+});
+
+test('the client purchase kill switch also blocks replacement before provider refresh', async () => {
+  replacementCatalog();
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  process.env.EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED = 'false';
+  await expect(subject.purchaseGoogleTierPlan('gold_year', 'buyer', () => 'buyer', displayed[3].checkoutQuote))
+    .rejects.toThrow('not currently authorized');
+  expect(mockPost.mock.calls.filter(c => c[0] === '/billing/tiers/reconcile')).toHaveLength(0);
+  expect(mockSDK.purchaseSubscriptionOption).not.toHaveBeenCalled();
+});
+
+test('provider outage during replacement never falls back to a new subscription', async () => {
+  const { silver_gold } = replacementCatalog();
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  mockPost.mockImplementation(async (url: string) => {
+    if (url === '/billing/tiers/reconcile') throw new Error('offline');
+    return { data: url.endsWith('identity') ? { ...binding, silver_gold } : backendStatus };
+  });
+  await expect(subject.purchaseGoogleTierPlan('gold_year', 'buyer', () => 'buyer', displayed[3].checkoutQuote))
+    .rejects.toThrow('offline');
+  expect(mockSDK.purchaseSubscriptionOption).not.toHaveBeenCalled();
+  expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['synthetic_silver:year'],
+  ['synthetic_silver:month', 'synthetic_gold:year'],
+])('mismatched store inventory %j prevents replacement', async (...inventory: string[]) => {
+  replacementCatalog();
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  mockSDK.getCustomerInfo.mockResolvedValue({ activeSubscriptions: inventory });
+  await expect(subject.purchaseGoogleTierPlan('gold_year', 'buyer', () => 'buyer', displayed[3].checkoutQuote))
+    .rejects.toThrow('existing purchase');
+  expect(mockSDK.purchaseSubscriptionOption).not.toHaveBeenCalled();
+});
+
+test('family sponsorship revision changed during refresh invalidates the displayed replacement', async () => {
+  const { silver_gold } = replacementCatalog();
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  mockPost.mockImplementation(async (url: string) => {
+    if (url === '/billing/tiers/reconcile') silver_gold.replacement_source.sponsor_revision++;
+    return { data: url.endsWith('identity') ? { ...binding, silver_gold } : backendStatus };
+  });
+  await expect(subject.purchaseGoogleTierPlan('gold_year', 'buyer', () => 'buyer', displayed[3].checkoutQuote))
+    .rejects.toThrow('terms changed');
+  expect(mockSDK.purchaseSubscriptionOption).not.toHaveBeenCalled();
+});
+
+test('a rejected old purchase token never falls back to creating an independent subscription', async () => {
+  replacementCatalog();
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  mockSDK.purchaseSubscriptionOption.mockRejectedValueOnce(new Error('old purchase no longer owned'));
+  await expect(subject.purchaseGoogleTierPlan('gold_year', 'buyer', () => 'buyer', displayed[3].checkoutQuote))
+    .rejects.toThrow('no longer owned');
+  expect(mockSDK.purchaseSubscriptionOption).toHaveBeenCalledTimes(1);
+  expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
+  expect(mockPost.mock.calls.filter(c => c[0] === '/billing/google/reconcile')).toHaveLength(0);
 });
 
 test('missing tier offering never falls back to an unlimited legacy product', async () => {

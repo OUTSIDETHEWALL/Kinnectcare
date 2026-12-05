@@ -32,7 +32,9 @@ export function useTierBilling(status?: TierBillingStatus) {
       reason => { if (alive) setError(reason?.message || 'Google Play plans are temporarily unavailable.'); },
     );
     return () => { alive = false; };
-  }, [status?.available, status?.offering_id, user?.id]);
+  }, [status?.available, status?.offering_id, status?.can_purchase, status?.can_replace,
+    status?.replacement_source?.store_identifier, status?.replacement_source?.provider_status,
+    status?.replacement_source?.current_period_end, user?.id]);
 
   async function run<T>(action: (id: string) => Promise<T>) {
     if (!status?.available || !user?.id || locked.current) {

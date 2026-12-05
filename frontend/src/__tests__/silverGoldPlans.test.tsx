@@ -47,6 +47,27 @@ function press(tree: ReturnType<typeof TestRenderer.create>, testID: string) {
   act(() => element.props.onPress());
 }
 
+test('an existing annual subscriber initially sees annual terms and cannot buy the exact current plan again', () => {
+  const onPurchase = jest.fn();
+  const currentOptions = options.map(p => p.id === 'silver-year-sdk'
+    ? { ...p, unavailableReason: 'Current plan' } : p);
+  const tree = mount(props({ currentPeriod: 'year', options: currentOptions, onPurchase }));
+  expect(tree.root.findByProps({ testID: 'purchase-plan' }).props.disabled).toBe(true);
+  press(tree, 'purchase-plan');
+  expect(onPurchase).not.toHaveBeenCalled();
+});
+
+test('trial and pending-change statuses remain truthful while management is available', () => {
+  const tree = mount(props({
+    trialing: true, pendingChange: true, canPurchase: false, paidThrough: 'December 11, 2030',
+  }));
+  const text = tree.root.findAllByType(Text).map((node: any) => node.props.children).flat().join(' ');
+  expect(text).toContain('Your trial ends on December 11, 2030');
+  expect(text).not.toContain('Your plan is paid through');
+  expect(tree.root.findByProps({ testID: 'pending-plan-change' })).toBeTruthy();
+  expect(tree.root.findByProps({ testID: 'manage-plan' }).props.disabled).toBe(false);
+});
+
 test('shows plan limits including the account holder and shared included features', () => {
   const tree = mount(props());
   const text = tree.root.findAllByType(Text).map((node: any) => node.props.children).flat().join(' ').replace(/\s+/g, ' ');

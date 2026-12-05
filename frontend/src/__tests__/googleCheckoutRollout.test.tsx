@@ -73,9 +73,9 @@ async function mount() { await act(async () => { tree = TestRenderer.create(<Upg
 test('explicit tier rollout renders store prices and routes checkout only to the tier purchase action', async () => {
   const state = {available: true, tier: 'grandfathered', member_count: 2, member_limit: 2,
     over_capacity: false, can_purchase: true, paid_through: null, cancel_at_period_end: false};
-  mockStatus.mockResolvedValue({plan: 'free', silver_gold: state});
-  mockTierPurchase.mockResolvedValue({plan:'family_plan', silver_gold:{
-    ...state, tier:'silver', member_limit:3, financial_state:'verified_paid',
+  mockStatus.mockResolvedValue({plan: 'free', google_billing: {purchases_enabled: true}, silver_gold: state});
+  mockTierPurchase.mockResolvedValue({plan:'family_plan', google_billing: {purchases_enabled: true}, silver_gold:{
+    ...state, can_purchase: false, tier:'silver', member_limit:3, financial_state:'verified_paid',
   }});
   await mount();
   expect(tree.root.findByProps({testID:'silver-gold-plans'})).toBeTruthy();
@@ -83,6 +83,22 @@ test('explicit tier rollout renders store prices and routes checkout only to the
   expect(JSON.stringify(tree.toJSON())).toContain('localized Silver price');
   await act(async () => { tree.root.findByProps({testID:'purchase-plan'}).props.onPress(); });
   expect(mockTierPurchase).toHaveBeenCalledWith('silver_month');
+  expect(mockPurchase).not.toHaveBeenCalled();
+  expect(mockCheckout).not.toHaveBeenCalled();
+  expect(tree.root.findByProps({testID:'purchase-plan'}).props.disabled).toBe(true);
+});
+
+test('tier replacement stays disabled when the client purchase switch is off', async () => {
+  process.env.EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED = 'false';
+  mockStatus.mockResolvedValue({
+    plan:'family_plan', google_billing:{purchases_enabled:true},
+    silver_gold:{available:true,tier:'silver',member_count:2,member_limit:3,
+      can_purchase:false,can_replace:true},
+  });
+  await mount();
+  expect(tree.root.findByProps({testID:'purchase-plan'}).props.disabled).toBe(true);
+  await act(async () => { tree.root.findByProps({testID:'purchase-plan'}).props.onPress(); });
+  expect(mockTierPurchase).not.toHaveBeenCalled();
   expect(mockPurchase).not.toHaveBeenCalled();
   expect(mockCheckout).not.toHaveBeenCalled();
 });

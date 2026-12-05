@@ -21,6 +21,7 @@ export type TierPlanOption = {
   currencyCode?: string;
   trialDisclosure?: string;
   checkoutQuote?: TierCheckoutQuote;
+  unavailableReason?: string;
 };
 
 type SilverGoldPlansProps = {
@@ -35,6 +36,9 @@ type SilverGoldPlansProps = {
   paidThrough?: string | null;
   cancelAtPeriodEnd?: boolean;
   providerGrace?: boolean;
+  currentPeriod?: 'month' | 'year' | null;
+  trialing?: boolean;
+  pendingChange?: boolean;
   onPurchase: (id: string) => void;
   onRestore: () => void;
   onManage: () => void;
@@ -65,6 +69,9 @@ export default function SilverGoldPlans({
   paidThrough,
   cancelAtPeriodEnd = false,
   providerGrace = false,
+  currentPeriod,
+  trialing = false,
+  pendingChange = false,
   onPurchase,
   onRestore,
   onManage,
@@ -74,11 +81,14 @@ export default function SilverGoldPlans({
     ? tier.toLowerCase() as 'silver' | 'gold'
     : null;
   const [selectedTier, setSelectedTier] = useState<'silver' | 'gold'>(currentTier || 'silver');
-  const [selectedPeriod, setSelectedPeriod] = useState<'month' | 'year'>('month');
+  const [selectedPeriod, setSelectedPeriod] = useState<'month' | 'year'>(currentPeriod || 'month');
 
   useEffect(() => {
     if (currentTier) setSelectedTier(currentTier);
   }, [currentTier]);
+  useEffect(() => {
+    if (currentPeriod) setSelectedPeriod(currentPeriod);
+  }, [currentPeriod]);
 
   const selectedOption = useMemo(
     () => options.find(option => option.tier === selectedTier && option.period === selectedPeriod),
@@ -86,7 +96,7 @@ export default function SilverGoldPlans({
   );
   const tierOptions = options.filter(option => option.tier === selectedTier);
   const noPlans = options.length === 0;
-  const purchaseDisabled = busy || !canPurchase || !selectedOption;
+  const purchaseDisabled = busy || !canPurchase || !selectedOption || !!selectedOption.unavailableReason;
   const stackTierCards = width < 390 || fontScale > 1.2;
   const limit = memberLimit ?? (currentTier ? PLAN_DETAILS[currentTier].limit : PLAN_DETAILS[selectedTier].limit);
   const limitText = limit === 1 ? '1 person total, including the account holder' : `${limit} people total, including the account holder`;
@@ -98,7 +108,7 @@ export default function SilverGoldPlans({
   const selectedSavings = savingsForTier(selectedTier);
 
   const purchase = () => {
-    if (canPurchase && !busy && selectedOption) onPurchase(selectedOption.id);
+    if (canPurchase && !busy && selectedOption && !selectedOption.unavailableReason) onPurchase(selectedOption.id);
   };
 
   return (
@@ -127,6 +137,8 @@ export default function SilverGoldPlans({
             <Text style={styles.statusBody}>
               {providerGrace
                 ? `Last paid period ends on ${paidThrough}.`
+                : trialing
+                ? `Your trial ends on ${paidThrough}.`
                 : cancelAtPeriodEnd
                 ? `Your plan is set to end on ${paidThrough}.`
                 : `Your plan is paid through ${paidThrough}.`}
@@ -136,6 +148,11 @@ export default function SilverGoldPlans({
           )}
           {cancelAtPeriodEnd ? (
             <Text style={styles.statusNote}>It will not renew after that date.</Text>
+          ) : null}
+          {pendingChange ? (
+            <Text style={styles.statusNote} testID="pending-plan-change">
+              Google Play reports an upcoming billing change or payment. Your current verified plan is shown here; use Manage plan for details.
+            </Text>
           ) : null}
         </View>
       ) : null}
@@ -300,7 +317,8 @@ export default function SilverGoldPlans({
           </>
         ) : (
           <Text style={styles.purchaseText}>
-            {selectedOption ? `Continue with ${PLAN_DETAILS[selectedTier].name}` : 'Plan unavailable'}
+            {selectedOption?.unavailableReason
+              || (selectedOption ? `Continue with ${PLAN_DETAILS[selectedTier].name}` : 'Plan unavailable')}
           </Text>
         )}
       </TouchableOpacity>

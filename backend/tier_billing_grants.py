@@ -46,6 +46,8 @@ class TierGrant:
     cancel_at_period_end: bool
     verification_mode: str = "paid_period"
     current_period_end: datetime | None = None
+    provider_status: str = "unknown"
+    has_pending_change: bool = False
 
 
 def _millis(value):
@@ -87,6 +89,9 @@ def project_google_tiers(
     for sub in subscriptions:
         if sub.get("store") != "play_store" or sub.get("environment") != environment:
             continue
+        starts = _millis(sub.get("starts_at"))
+        if starts is not None and starts > current:
+            continue  # A deferred replacement is not current paid capacity.
         product = products.get(sub.get("product_id"), {})
         rule = by_product.get(product.get("store_identifier"))
         if rule is None or product.get("app_id") != app_id:
@@ -126,6 +131,9 @@ def project_google_tiers(
             sub.get("auto_renewal_status") == "will_not_renew",
             "subscription_grace_lease" if grace else "paid_period",
             _millis(sub.get("current_period_ends_at")),
+            sub.get("status") if isinstance(sub.get("status"), str) else "unknown",
+            bool(sub.get("pending_changes") or sub.get("pending_payment")
+                 or sub.get("auto_renewal_status") in ("will_change_product", "has_already_renewed")),
         )
         if subscription_id in grants and grants[subscription_id] != grant:
             raise InvalidBillingEvidence("Conflicting subscription evidence")

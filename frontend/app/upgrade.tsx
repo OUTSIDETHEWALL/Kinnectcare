@@ -180,7 +180,10 @@ export default function UpgradeScreen() {
         <SilverGoldPlans options={tiers.options}
           memberCount={tierStatus.member_count} memberLimit={tierStatus.member_limit}
           tier={tierStatus.tier} overCapacity={tierStatus.over_capacity}
-          canPurchase={tierStatus.can_purchase} busy={tiers.busy}
+          canPurchase={googleCheckout && (tierStatus.can_purchase || tierStatus.can_replace === true)} busy={tiers.busy}
+          currentPeriod={tierStatus.interval}
+          trialing={tierStatus.replacement_source?.provider_status === 'trialing'}
+          pendingChange={tierStatus.replacement_source?.has_pending_change === true}
           error={tiers.error || (tierStatus.requires_review
             ? 'Billing ownership or account eligibility needs review. Your existing records and billing management remain available.'
             : null)}

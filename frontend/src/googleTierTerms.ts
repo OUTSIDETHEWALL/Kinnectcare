@@ -1,4 +1,5 @@
 import type { PurchasesPackage } from 'react-native-purchases';
+import type { TierCheckoutChange } from './tierBilling';
 
 type Product = PurchasesPackage['product'];
 type Option = NonNullable<Product['subscriptionOptions']>[number];
@@ -11,6 +12,7 @@ export type TierCheckoutQuote = {
   renewalMicros: number;
   billingPeriod: string;
   trialDays: 14 | null;
+  change?: TierCheckoutChange;
 };
 
 function invalid(): never {
@@ -25,7 +27,7 @@ function phaseKey(phase: Option['pricingPhases'][number]) {
 }
 
 /** Select only the reviewed standard trial, never the SDK's longest-offer default. */
-export function googleTierTerms(product: Product, period: 'month' | 'year') {
+export function googleTierTerms(product: Product, period: 'month' | 'year', allowTrial = true) {
   const identifiers = product.identifier.split(':');
   if (identifiers.length !== 2 || identifiers.some(id => !id)) invalid();
   const [subscriptionId, basePlanId] = identifiers;
@@ -35,7 +37,7 @@ export function googleTierTerms(product: Product, period: 'month' | 'year') {
     option.storeProductId === product.identifier && option.productId === subscriptionId;
   const basePlans = options.filter(option => matches(option) && option.isBasePlan && option.id === basePlanId);
   if (basePlans.length !== 1) invalid();
-  const trials = options.filter(option => matches(option) && !option.isBasePlan
+  const trials = options.filter(option => allowTrial && matches(option) && !option.isBasePlan
     && option.id === `${basePlanId}:trial14d` && !option.tags?.includes('rc-ignore-offer'));
   if (trials.length > 1) invalid();
   const option = trials[0] || basePlans[0];
@@ -79,8 +81,13 @@ export function googleTierTerms(product: Product, period: 'month' | 'year') {
 }
 
 export function requireSameTierQuote(expected: TierCheckoutQuote | undefined, actual: TierCheckoutQuote) {
-  if (!expected || (Object.keys(actual) as (keyof TierCheckoutQuote)[])
-    .some(key => expected[key] !== actual[key])) {
+  const key = (quote: TierCheckoutQuote) => JSON.stringify([
+    quote.storeIdentifier, quote.optionIdentifier, quote.currencyCode, quote.renewalMicros,
+    quote.billingPeriod, quote.trialDays, quote.change?.oldStoreIdentifier, quote.change?.mode,
+    quote.change?.familyId, quote.change?.sponsorRevision, quote.change?.currentPeriodEnd,
+    quote.change?.providerStatus,
+  ]);
+  if (!expected || key(expected) !== key(actual)) {
     throw new Error('Google Play plan terms changed. Reopen your plan screen before purchasing.');
   }
 }

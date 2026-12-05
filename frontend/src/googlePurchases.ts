@@ -6,6 +6,7 @@ import type { PurchasesPackage } from 'react-native-purchases';
 import type { TierBillingStatus } from './tierBilling';
 import { googleTierTerms, requireSameTierQuote } from './googleTierTerms';
 import type { TierCheckoutQuote } from './googleTierTerms';
+import { googleTierReplacement } from './googleTierReplacement';
 
 type Binding = {
   user_id: string;
@@ -156,19 +157,32 @@ function tierPackages(binding: Binding, offerings: Awaited<ReturnType<SDK['getOf
   });
 }
 
+function tierTerms(product: ReturnType<typeof tierPackages>[number], binding: Binding):
+ReturnType<typeof googleTierTerms> & { unavailableReason?: string } {
+  const source = binding.silver_gold?.replacement_source;
+  const terms = googleTierTerms(product.selected.product, product.period, !source);
+  if (!source) return terms;
+  const replacement = googleTierReplacement(source, product);
+  return {
+    ...terms, quote: { ...terms.quote, change: replacement.change },
+    trialDisclosure: replacement.disclosure, unavailableReason: replacement.unavailableReason,
+  };
+}
+
 export function loadGoogleTierPlans(userId: string, current: () => string | undefined) {
   return exclusive(async () => {
     const { Purchases, binding, check } = await bind(userId, current);
     const offerings = await Purchases.getOfferings();
     check();
     return tierPackages(binding, offerings).map(p => {
-      const terms = googleTierTerms(p.selected.product, p.period);
+      const terms = tierTerms(p, binding);
       return {
-      id: p.package_id, tier: p.tier, period: p.period,
-      price: p.selected.product.priceString,
-      amount: p.selected.product.price,
-      currencyCode: p.selected.product.currencyCode,
-      checkoutQuote: terms.quote, trialDisclosure: terms.trialDisclosure,
+        id: p.package_id, tier: p.tier, period: p.period,
+        price: p.selected.product.priceString,
+        amount: p.selected.product.price,
+        currencyCode: p.selected.product.currencyCode,
+        checkoutQuote: terms.quote, trialDisclosure: terms.trialDisclosure,
+        unavailableReason: terms.unavailableReason,
       };
     });
   });
@@ -179,16 +193,30 @@ export function purchaseGoogleTierPlan(
   displayedQuote?: TierCheckoutQuote,
 ) {
   return exclusive(async () => {
-    const { Purchases, binding, check } = await bind(userId, current);
+    let context = await bind(userId, current);
+    if (!usesGoogleCheckout({
+      google_billing: { purchases_enabled: context.binding.purchases_enabled },
+    } as BillingStatus)) {
+      throw new Error('This purchase is not currently authorized. No purchase was started.');
+    }
+    if (context.binding.silver_gold?.can_replace) {
+      // Manual plan changes require a fresh authoritative provider observation.
+      // Never put this call in authentication, SOS or location tracking.
+      await api.post('/billing/tiers/reconcile', {});
+      context.check();
+      context = await bind(userId, current);
+    }
+    const { Purchases, binding, check } = context;
     if (!usesGoogleCheckout({ google_billing: { purchases_enabled: binding.purchases_enabled } } as BillingStatus)
-        || !binding.silver_gold?.can_purchase) {
+        || !(binding.silver_gold?.can_purchase || binding.silver_gold?.can_replace)) {
       throw new Error('This purchase is not currently authorized. No purchase was started.');
     }
     const offerings = await Purchases.getOfferings();
     check();
     const selected = tierPackages(binding, offerings).find(p => p.package_id === packageId);
     if (!selected) throw new Error('The selected plan changed. Reopen your plan screen.');
-    const terms = googleTierTerms(selected.selected.product, selected.period);
+    const terms = tierTerms(selected, binding);
+    if (terms.unavailableReason) throw new Error(terms.unavailableReason);
     requireSameTierQuote(displayedQuote, terms.quote);
     // This SDK signal can only DENY a new purchase, never grant family access.
     // It covers an approved store purchase whose backend reconciliation failed.
@@ -196,12 +224,28 @@ export function purchaseGoogleTierPlan(
     check();
     const customer = await Purchases.getCustomerInfo();
     check();
-    if (!Array.isArray(customer.activeSubscriptions) || customer.activeSubscriptions.length) {
+    const change = terms.quote.change;
+    const inventoryMatches = Array.isArray(customer.activeSubscriptions) && (change
+      ? customer.activeSubscriptions.length === 1
+        && customer.activeSubscriptions[0] === change.oldStoreIdentifier
+      : customer.activeSubscriptions.length === 0);
+    if (!inventoryMatches) {
       throw new Error('An existing purchase needs verification. Restore or refresh your subscription before purchasing again.');
     }
     // Explicit offer tokens prevent an unrelated longer promotion being selected
     // automatically. Play remains authoritative; never retry as a paid base plan.
-    await Purchases.purchaseSubscriptionOption(terms.option);
+    if (change) {
+      const mode = {
+        time_proration: Purchases.PRORATION_MODE.IMMEDIATE_WITH_TIME_PRORATION,
+        without_proration: Purchases.PRORATION_MODE.IMMEDIATE_WITHOUT_PRORATION,
+        deferred: Purchases.PRORATION_MODE.DEFERRED,
+      }[change.mode];
+      await Purchases.purchaseSubscriptionOption(terms.option, {
+        oldProductIdentifier: change.oldStoreIdentifier.split(':')[0], prorationMode: mode,
+      });
+    } else {
+      await Purchases.purchaseSubscriptionOption(terms.option);
+    }
     check();
     const response = await api.post<BillingStatus>('/billing/google/reconcile', {});
     check();
