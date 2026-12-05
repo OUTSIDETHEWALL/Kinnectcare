@@ -131,6 +131,29 @@ async def test_transaction_failure_rolls_back_activation_and_family_fence(isolat
 
 
 @pytest.mark.asyncio
+async def test_activation_and_checkout_pause_preserve_safety_records_and_permanent_awards(isolated):
+    award = {
+        "account_id": "owner", "eligible": True,
+        "activation_at": isolated.at - timedelta(days=2),
+        "awarded_at": isolated.at - timedelta(days=1),
+    }
+    await isolated.db.users.update_one({"id": "owner"}, {"$set": {"billing_grandfather_v1": award}})
+    for collection in ("alerts", "medications", "medication_logs", "check_ins", "location_history"):
+        await isolated.db[collection].insert_one({
+            "id": "preserved", "family_group_id": "family", "user_id": "owner",
+            "status": "active", "created_at": isolated.at,
+        })
+    before = await documents(isolated.db)
+    await activate(isolated)
+    request = {**isolated.request, "expected_revision": 1, "state": "paused"}
+    plan = await activation.preview(isolated.db, request)
+    await activation.apply(isolated.db, request, confirmed_digest=plan["digest"])
+    after = await documents(isolated.db)
+    for name in ("users", "members", "alerts", "medications", "medication_logs", "check_ins", "location_history"):
+        assert after[name] == before[name]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["stripe", "google", "production_tier"])
 async def test_activator_refuses_existing_paid_family_without_modification(isolated, kind):
     if kind == "stripe":
@@ -163,14 +186,32 @@ async def test_invalid_activation_proposals_are_rejected(isolated, field, value)
 @pytest.mark.asyncio
 async def test_pause_requires_fresh_digest_and_retains_entitlements_and_records(isolated):
     await activate(isolated)
+    await google.reconcile(isolated.db, "owner", SimpleNamespace(snapshot=AsyncMock(return_value=evidence(isolated))))
     await isolated.db.medications.insert_one({"id": "medication", "family_group_id": "family"})
     before_user = await isolated.db.users.find_one({"id": "owner"})
     request = {**isolated.request, "expected_revision": 1, "state": "paused"}
     plan = await activation.preview(isolated.db, request)
     await activation.apply(isolated.db, request, confirmed_digest=plan["digest"])
-    assert await tiers.policy(isolated.db, "family") is None
+    assert (await tiers.policy(isolated.db, "family"))["state"] == "paused"
+    state = await tiers.status(isolated.db, "owner")
+    assert state["tier"] == "silver" and state["member_limit"] == 3
+    assert not state["can_purchase"] and not state["can_replace"]
     assert await isolated.db.users.find_one({"id": "owner"}) == before_user
     assert await isolated.db.medications.count_documents({}) == 1
+
+
+@pytest.mark.asyncio
+async def test_paused_cohort_blocks_new_checkout_but_remains_available_for_recovery(isolated):
+    await activate(isolated)
+    assert (await tiers.status(isolated.db, "owner"))["can_purchase"] is True
+    request = {**isolated.request, "expected_revision": 1, "state": "paused"}
+    plan = await activation.preview(isolated.db, request)
+    await activation.apply(isolated.db, request, confirmed_digest=plan["digest"])
+    state = await tiers.status(isolated.db, "owner")
+    assert state["available"] is True and state["can_purchase"] is False
+    # Pausing checkout does not prevent later reconciliation/restoration.
+    await google.reconcile(isolated.db, "owner", SimpleNamespace(snapshot=AsyncMock(return_value=evidence(isolated))))
+    assert (await tiers.status(isolated.db, "owner"))["member_limit"] == 3
 
 
 @pytest.mark.asyncio

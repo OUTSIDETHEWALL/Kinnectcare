@@ -30,7 +30,7 @@ async def policy(db, family_id, *, at=None, environment=None):
     row = None
     if environments.isolated() and environment != "production":
         sandbox = await db.billing_policy_state.find_one({"id": "silver_gold_sandbox_v1"})
-        if sandbox and sandbox.get("state") == "active" and family_id in sandbox.get("family_ids", []):
+        if sandbox and sandbox.get("state") in ("active", "paused") and family_id in sandbox.get("family_ids", []):
             users, families = environments.cohort()
             if (family_id not in families or not sandbox.get("user_ids")
                     or not set(sandbox["user_ids"]) <= users):
@@ -40,7 +40,9 @@ async def policy(db, family_id, *, at=None, environment=None):
         if environments.isolated() and environment == "sandbox":
             return None
         row = await db.billing_policy_state.find_one({"id": "silver_gold_v1"})
-    if not row or row.get("state") != "active":
+    if not row or (row.get("state") != "active" and not (
+        row.get("id") == "silver_gold_sandbox_v1" and row.get("state") == "paused"
+    )):
         return None
     cohort = row.get("family_ids")
     if not isinstance(cohort, list) or not cohort:
@@ -208,6 +210,7 @@ async def status(db, user_id, *, persist=False, refresh_expired=True):
                    default=None)
         replacement = bool(
             result["policy"].get("replacements_enabled") is True
+            and result["policy"]["state"] == "active"
             and result["sponsor_id"] == user_id and len(grants) == 1
             and best.provider_status in ("active", "trialing")
             and best.verification_mode == "paid_period" and not best.has_pending_change
@@ -222,6 +225,7 @@ async def status(db, user_id, *, persist=False, refresh_expired=True):
             "sponsor_revision": result["sponsor_revision"],
             # New purchases and explicitly enabled replacements are separate.
             "can_purchase": bool(result["sponsor_id"] == user_id and not grants
+                                 and result["policy"]["state"] == "active"
                                  and capacity.member_limit is not None
                                  and google.purchases_enabled(fresh)),
             "can_replace": replacement,

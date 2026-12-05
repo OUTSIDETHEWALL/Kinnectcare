@@ -14,7 +14,7 @@ The implementation starts from preserved billing commit
 The PR targets main as required by repository policy, so its complete diff also
 contains the previously unmerged consolidated billing implementation. Review
 this increment separately against the preserved billing commit; do not mistake
-the full PR for an eight-file-only change or authorization to release earlier work.
+the full PR for a nine-file-only change or authorization to release earlier work.
 
 ## Diagnosis, severity and confidence
 
@@ -84,7 +84,9 @@ approved owners, exactly four distinct Silver/Gold mappings, and a reviewed
 offering. It refuses existing legacy paid families and families with recorded
 production tier purchases. Use dedicated test families, not the owner's Stripe
 family. Replacements remain off after activation. Pausing requires another
-reviewed revision and does not delete grants, people or care records.
+reviewed revision: it blocks new checkout/replacements while continuing verified
+tier capacity, reconciliation and restoration. It does not delete grants, people
+or care records.
 
 The supplied `prepare_billing_cohort.py` CLI intentionally accepts ONLY
 credential-free loopback MongoDB and `disposable_` database names. Default action
@@ -99,9 +101,12 @@ All provider input was synthetic. Mongo integration used the existing owned,
 credential-free loopback replica fixture and disposable databases. No production
 connection, credentials, purchases or webhook requests were used.
 
-1. **331 backend tests passed**, including 34 new environment/activation tests,
+1. **333 distinct billing/backend cases passed**, including 36 new environment/activation tests,
    legacy Google verification/renewal, Stripe webhook reconciliation, tier
    policy/repository/routes, real family capacity transactions and invitations.
+   The broad run passed 332 cases; after adding one extra safety-record/award
+   preservation case, all 36 focused cases passed again. These counts do not
+   double-count the repeated focused tests.
 2. **141 additional backend safety/compatibility tests passed**: SOS snapshot,
    UTC serialization, emergency refresh/delivery settlement, medication occurrence
    reliability, family removal deadlines and new Stripe checkout retirement.
