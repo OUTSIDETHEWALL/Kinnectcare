@@ -302,9 +302,6 @@ async def reconcile(db, user_id, client=None, access_observation=None, *, enviro
         raise HTTPException(403, "Sandbox billing is restricted to approved test accounts and families")
     app_user_id = await identity(db, user_id)
     import tier_billing_runtime as tiers
-    tier_context = await tiers.verification_context(
-        db, {**user, "google_billing_id": app_user_id}, environment=environment,
-    )
     token = str(uuid.uuid4())
     at = now()
     lease_filter = {"id": user_id, "google_billing_id": app_user_id, "$or": [
@@ -329,6 +326,12 @@ async def reconcile(db, user_id, client=None, access_observation=None, *, enviro
     if not lease:
         raise HTTPException(409, "Subscription verification already in progress; retry shortly")
     try:
+        # The initial identity lookup can wait behind another completed
+        # verification. Only the lease-winning document is current authority.
+        user = lease
+        if settings(user=user, environment=environment) != config or not allowed_account(user, environment):
+            raise HTTPException(409, "Billing configuration changed during verification")
+        tier_context = await tiers.verification_context(db, user, environment=environment)
         observed_at = now()
         snapshot = await asyncio.wait_for(
             (client or RevenueCat(config)).snapshot(app_user_id), VERIFY_TIMEOUT_SECONDS,
@@ -336,14 +339,6 @@ async def reconcile(db, user_id, client=None, access_observation=None, *, enviro
         # A lookup begun before expiration is not post-expiration evidence.
         # Keep its observation time even if REST pagination finishes later.
         grant, chains = projection(config, app_user_id, *snapshot, at=observed_at)
-        tier_grants = ()
-        if tier_context is not None:
-            tier_grants, tier_chains = tiers.project(
-                tier_context, {**user, "google_billing_id": app_user_id},
-                snapshot, config, at=observed_at,
-            )
-            chains.update(tier_chains)
-            tier_context["has_purchase"] = bool(tier_chains)
         settings(user=user, environment=environment)
         async def persist(database):
             fresh = await database.users.find_one({"id": user_id})
@@ -351,7 +346,18 @@ async def reconcile(db, user_id, client=None, access_observation=None, *, enviro
                 raise HTTPException(409, "Account changed during verification; retry")
             if settings(user=fresh, environment=environment) != config:
                 raise HTTPException(409, "Billing configuration changed during verification")
-            for chain in sorted(chains):
+            tier_grants = ()
+            purchase_chains = set(chains)
+            if tier_context is not None:
+                # Re-read/project in the committing transaction on every retry.
+                # Never overwrite paid/trial/restoration history derived from
+                # an earlier account snapshot, even while holding the lease.
+                tier_grants, tier_chains = tiers.project(
+                    tier_context, fresh, snapshot, config, at=observed_at,
+                )
+                purchase_chains.update(tier_chains)
+                tier_context["has_purchase"] = bool(tier_chains)
+            for chain in sorted(purchase_chains):
                 key = hashlib.sha256((config["REVENUECAT_GOOGLE_APP_ID"] + ":" +
                                       environment + ":" + chain).encode()).hexdigest()
                 try:
@@ -367,7 +373,7 @@ async def reconcile(db, user_id, client=None, access_observation=None, *, enviro
                     raise HTTPException(409, "Purchase is already bound to another account")
             if tier_context is not None:
                 await tiers.persist_verification(
-                    database, user, tier_context, tier_grants, config, at=observed_at,
+                    database, fresh, tier_context, tier_grants, config, at=observed_at,
                 )
             checks = [next_check(grant, now())]
             checks.extend(next_check(asdict(g), now()) for g in tier_grants)

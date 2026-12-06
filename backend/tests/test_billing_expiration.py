@@ -73,6 +73,42 @@ def test_empty_provider_snapshot_does_not_confirm_expiration():
     assert project(paid(), snapshot=([], [], {}))["episode"] is None
 
 
+def test_missing_provider_cannot_establish_an_unconfirmed_trial_extension():
+    trial = SimpleNamespace(
+        subscription_id="sub", tier="silver", provider_status="trialing",
+        verification_mode="paid_period", access_until=AT,
+    )
+    state = project(grants=[trial], at=AT - timedelta(days=1))
+    state = project(state, snapshot=([], [], {}), at=AT + timedelta(seconds=1))
+    assert state["episode"] is None
+    assert not expiry.phase(state, at=AT + timedelta(seconds=1))["new_sos"]
+    confirmed = project(state, at=AT + timedelta(seconds=2))
+    assert expiry.phase(confirmed, at=AT + timedelta(seconds=2))["new_sos"]
+
+
+@pytest.mark.parametrize("delay", [0, 1, 30])
+def test_consumed_trial_window_cannot_reopen_on_empty_or_delayed_verification(delay):
+    first = project()
+    consumed = first["first_trial_expired_at"]
+    later_end = AT + timedelta(days=30)
+    second_trial = SimpleNamespace(
+        subscription_id="second-trial", tier="silver", provider_status="trialing",
+        verification_mode="paid_period", access_until=later_end,
+    )
+    restored = project(first, grants=[second_trial], at=later_end - timedelta(days=1))
+    # Verified provider access is honored, even after an application window was used.
+    assert expiry.phase(restored, at=later_end - timedelta(seconds=1))["full_access"]
+    for _ in range(3):
+        restored = project(restored, snapshot=([], [], {}),
+                           at=later_end + timedelta(days=delay))
+        assert restored["first_trial_expired_at"] == consumed
+        assert not expiry.phase(restored, at=later_end + timedelta(days=delay))["new_sos"]
+    expired = project(restored, snapshot=evidence(
+        id="second-trial", ends_at=later_end.timestamp() * 1000),
+        at=later_end + timedelta(days=delay))
+    assert not expiry.phase(expired, at=later_end + timedelta(days=delay))["new_sos"]
+
+
 def test_verified_renewal_restores_without_replaying_paused_occurrences():
     state = project(paid())
     grant = SimpleNamespace(subscription_id="sub", tier="silver", provider_status="active",

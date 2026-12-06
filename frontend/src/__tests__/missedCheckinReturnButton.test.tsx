@@ -97,6 +97,7 @@ jest.mock('react-native-safe-area-context', () => {
   return {
     SafeAreaProvider: SafeArea,
     SafeAreaView: SafeArea,
+    useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
   };
 });
 

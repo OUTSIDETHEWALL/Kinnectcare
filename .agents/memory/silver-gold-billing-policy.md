@@ -23,13 +23,20 @@ The owner approved isolated development of seven days of full courtesy access af
 
 The owner explicitly confirmed that the new expiration stages apply to **Silver/Gold only**. Legacy Stripe and legacy Google plans retain their existing access rules.
 
-**Why:** The owner approved this staged safety policy and selected Silver/Gold-only scope to protect legacy subscribers.
+An unpaid trial receives no seven-day full-access courtesy extension. After
+confirmed trial expiration, allow up to seven days of SOS-only protection,
+limited to one occurrence per account and billing environment. Honor verified
+provider entitlement and grace periods, prevent repeated trial abuse, and
+preserve records.
+
+**Why:** The owner approved the paid and unpaid-trial safety policies and selected
+Silver/Gold-only scope to protect legacy subscribers.
 
 **How to apply:** Implement and test locally, keeping legacy renewal-boundary verification independent. Live activation, configuration changes and every release action still require separate approval. Do not permit indefinite unrestricted paid-feature access after Silver/Gold expiration.
 
 Gold monthly is the approved proposed CHRIS30 subscription: 30 days on Google, one month on Apple, replacing rather than stacking with the 14-day trial. Campaign activation is not authorized.
 
-**Why:** The owner approved these implementation decisions after reviewing the initial development increment; precise safety transitions and actual store plan-change behavior still require approval/verification.
+**Why:** The owner approved these implementation decisions; actual store plan-change behavior still requires verification, and activation and release remain separate approvals.
 
 **How to apply:** Keep billing work on its own development branch for the authorized consolidated replacement. Obtain decisions on qualification edge cases, post-expiration safety transitions and campaign parameters rather than inventing them. Verify actual store proration/effective timing. Do not block independent development on these decisions. All merges, releases, builds, live offers, activation cutoffs, backfills, subscription transactions and production edits require separate authorization.
 

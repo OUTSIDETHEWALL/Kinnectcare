@@ -32,9 +32,12 @@ it is never backdated across verified grace or restarted on a later poll.
 Provider failure/missing evidence is **verification pending**, not confirmed
 expiration. Previously verified dates remain valid through their original end;
 they are not extended indefinitely. After the last known coverage date,
-routine services pause, with a bounded provisional new-SOS window (14 days
-from known paid coverage; seven for unpaid trial coverage), records and active
-SOS preserved. Verification-pending notices distinguish uncertainty from debt.
+routine services pause, with a bounded provisional new-SOS window of 14 days
+from known paid coverage. An unpaid-trial application window requires confirmed
+expiration and is limited to the original once-per-account/environment seven-day
+window; an empty provider response cannot establish or restart it. Verified
+provider coverage and grace remain honored. Records and existing active SOS
+remain preserved. Verification-pending notices distinguish uncertainty from debt.
 Verified recovery resumes forward-only occurrence processing.
 
 ## Feature matrix
@@ -65,14 +68,15 @@ Late routine push transport is bounded by coverage TTL. Local snoozes cannot
 cross the supplied coverage boundary. Restoration does not replay paused
 medication/check-in occurrences. Existing-record acknowledgments remain usable.
 
-### Unpaid trials — explicit candidate for owner review
+### Unpaid trials — owner-approved treatment
 
 An unpaid expired trial receives **no full paid courtesy extension** and at
 most one seven-day SOS-only application window per account/environment.
 Rechecking, restoring or changing the trial subscription ID cannot restart
 that application window. Verified store trials/grace are still honored; this
-does not invent store eligibility or activate any offer. Approve this exact
-trial treatment before live billing activation.
+does not invent store eligibility or activate any offer. The owner approved
+this treatment during final review. Live billing activation still requires
+separate authorization.
 
 ## Public activation and grandfathering
 

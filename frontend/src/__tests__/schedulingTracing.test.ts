@@ -7,6 +7,7 @@ const deep = require('../../plugins/deepAsyncHooks');
 const plugin = require('../../plugins/withSchedulingTracing');
 const root = path.resolve(__dirname, '../..');
 const read = (p: string) => fs.readFileSync(path.join(root, p), 'utf8');
+const transforms: [string, (source: string) => string][] = plugin.transforms;
 
 describe('Build78 passive scheduling correlation', () => {
   it('uses statically initialized bounded ownership, never producer runtime TLS or lazy state', () => {
@@ -64,12 +65,18 @@ describe('Build78 passive scheduling correlation', () => {
     }).outputText;
     expect(() => new vm.Script(js)).not.toThrow();
   });
-  it.each(plugin.transforms.map(([p, transform]: [string, Function]) => [p, transform]))(
-    'applies idempotently to pinned dependency %s', (file: string, transform: Function) => {
+  it.each(transforms)(
+    'applies idempotently to pinned dependency %s', (file, transform) => {
       const source = read('node_modules/react-native/' + file);
       const patched = transform(source);
       expect(transform(patched)).toBe(patched);
-      expect(patched).toContain(h.MARK);
+      if (file === 'ReactAndroid/hermes-engine/build.gradle.kts') {
+        expect(patched).toContain(
+          '(this.path.startsWith("facebook-hermes-") || this.path.startsWith("meta-hermes-"))',
+        );
+      } else {
+        expect(patched).toContain(h.MARK);
+      }
     });
   it('fails explicitly on dependency drift', () => {
     expect(() => h.javaTimer('wrong source')).toThrow(/drift/);

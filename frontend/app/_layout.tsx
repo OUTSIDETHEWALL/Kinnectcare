@@ -58,7 +58,7 @@ recordNativeStartupCheckpoint('js_runtime_initialized');
 function RootNav() {
   const { user, loading } = useAuth();
   useGoogleBillingRecovery();
-  const segments = useSegments();
+  const segments: readonly string[] = useSegments();
   const router = useRouter();
   const pathname = usePathname();
   const [onboardingChecked, setOnboardingChecked] = useState(false);

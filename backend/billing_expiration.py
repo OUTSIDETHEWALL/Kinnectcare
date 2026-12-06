@@ -168,7 +168,15 @@ def phase(evidence, *, at):
             result.update(tier=best["tier"], routine_until=best["until"])
         elif coverage:
             latest = max(coverage, key=lambda r: instant(r["until"]))
-            until = instant(latest["until"]) + (7 if latest.get("trial_only") else 14) * DAY
+            if latest.get("trial_only"):
+                # Only confirmed expiry establishes the one-time trial window.
+                # Provider absence cannot create one, or restart a consumed
+                # window after another genuine provider trial/restoration.
+                used = instant((evidence or {}).get("first_trial_expired_at"))
+                until = (min(instant(latest["until"]), used) + 7 * DAY
+                         if used else instant(latest["until"]))
+            else:
+                until = instant(latest["until"]) + 14 * DAY
             key = hashlib.sha256(wire(instant(latest["until"])).encode()).hexdigest()
             result.update(new_sos=current < until, sos_until=wire(until), pending_id=key)
         return result

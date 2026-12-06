@@ -317,7 +317,7 @@ def legacy_boundary_pending(user, at):
 
 
 async def verification_context(db, user, *, environment=None):
-    """Snapshot sponsor revision BEFORE the provider fetch, outside its lease."""
+    """Snapshot sponsor revision before the provider fetch, inside its lease."""
     if not enabled() or not user.get("family_group_id"):
         return None
     gid = user["family_group_id"]

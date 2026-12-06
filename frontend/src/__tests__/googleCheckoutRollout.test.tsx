@@ -1,6 +1,10 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 
+type RenderedNode = {
+  props: { children?: unknown; testID?: string; style?: { marginTop?: number; fontSize?: number } };
+};
+
 const mockStatus = jest.fn();
 const mockCheckout = jest.fn();
 const mockPurchase = jest.fn();
@@ -200,7 +204,7 @@ test.each([null, ''])('ready Google checkout does not reserve an empty notice ab
   mockGoogle.error = error;
   await mount();
   const footers = tree.root.findAllByType('Text' as any)
-    .filter(node => node.props.style?.marginTop === 24 && node.props.style?.fontSize === 12);
+    .filter((node: RenderedNode) => node.props.style?.marginTop === 24 && node.props.style?.fontSize === 12);
   // Only the actual billing disclosure remains; no blank footer adds a 24px gap.
   expect(footers).toHaveLength(1);
   expect(footers[0].props.children).toContain('billed by Google Play');
@@ -210,11 +214,11 @@ test('real Google errors remain visible above accessible annual and monthly opti
   mockGoogle.error = 'Could not load Google Play products.';
   await mount();
   expect(tree.root.findAllByType('Text' as any).some(
-    node => node.props.children === 'Could not load Google Play products.',
+    (node: RenderedNode) => node.props.children === 'Could not load Google Play products.',
   )).toBe(true);
   const options = tree.root.findAllByType('View' as any)
-    .filter(node => /^upgrade-google-(year|month)$/.test(node.props.testID || ''));
-  expect(options.map(node => node.props.testID)).toEqual(['upgrade-google-year', 'upgrade-google-month']);
+    .filter((node: RenderedNode) => /^upgrade-google-(year|month)$/.test(node.props.testID || ''));
+  expect(options.map((node: RenderedNode) => node.props.testID)).toEqual(['upgrade-google-year', 'upgrade-google-month']);
   expect(tree.root.findAllByType('ScrollView' as any)).toHaveLength(1);
 });
 
@@ -222,7 +226,7 @@ test('the existing unavailable message is retained without altering rollout gati
   mockGoogle.enabled = false;
   await mount();
   expect(tree.root.findAllByType('Text' as any).some(
-    node => node.props.children === 'Google Play subscriptions are not available in this version yet.',
+    (node: RenderedNode) => node.props.children === 'Google Play subscriptions are not available in this version yet.',
   )).toBe(true);
   expect(mockPurchase).not.toHaveBeenCalled();
 });
@@ -235,7 +239,7 @@ test('presentation keeps text scaling enabled and does not truncate text to shri
     expect(node.props.numberOfLines).toBeUndefined();
   }
   for (const id of ['upgrade-google-year', 'upgrade-google-month']) {
-    const option = tree.root.findAllByType('View' as any).find(node => node.props.testID === id)!;
+    const option = tree.root.findAllByType('View' as any).find((node: RenderedNode) => node.props.testID === id)!;
     const style = Object.assign({}, ...option.props.style.filter(Boolean));
     expect(style.height).toBeUndefined();
     expect(style.overflow).not.toBe('hidden');

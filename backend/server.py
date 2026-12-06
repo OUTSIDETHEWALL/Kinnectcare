@@ -5371,6 +5371,19 @@ async def _publish_checkin_member_location(member, data):
                       coordinate_captured_at=None)
     if not update:
         return False
+    import billing_expiration
+    try:
+        ordinary_access = await billing_expiration.ordinary_allowed(db, member["family_group_id"])
+    except HTTPException as error:
+        if error.status_code != 503:
+            raise
+        logger.warning("Optional check-in location skipped: billing verification unavailable")
+        return False
+    if not ordinary_access:
+        # A welfare acknowledgment remains available in every billing stage.
+        # Its undated GPS is not incident evidence. Active SOS coordinates use
+        # the separately authorized location/snapshot paths, not this writer.
+        return False
     query = {
         "id": member["id"], "family_group_id": member["family_group_id"],
         "user_id": member["user_id"],

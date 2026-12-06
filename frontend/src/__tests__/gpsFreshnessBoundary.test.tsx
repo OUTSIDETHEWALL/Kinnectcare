@@ -92,7 +92,7 @@ describe('GPS freshness is separate from communication and motion', () => {
 
 describe('mounted freshness deadline without any server/store update', () => {
   let rendered: ReturnType<typeof getFamilyCardStatus>;
-  let tree: TestRenderer.ReactTestRenderer | undefined;
+  let tree: ReturnType<typeof TestRenderer.create> | undefined;
   const fixed = member(NEUTRAL - 1000);
   function CardEvidence({ value = fixed }: { value?: Member }) {
     const clock = useGpsFreshnessClock(value.coordinate_captured_at, value.location_sharing_enabled !== false);
