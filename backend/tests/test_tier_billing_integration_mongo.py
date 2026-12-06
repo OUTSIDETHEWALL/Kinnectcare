@@ -80,6 +80,264 @@ def provider(setup, evidence):
     return client
 
 
+async def expired_legacy(setup, *, account_id="owner"):
+    await setup.db.users.update_one({"id": account_id}, {"$set": {
+        "google_billing_id": "legacy-" + account_id,
+        "google_subscription": {
+            "verified": True, "has_purchase": True, "environment": "production",
+            "product_identifier": "family_plan:monthly",
+            "access_until": setup.at - timedelta(seconds=1),
+            "checked_at": setup.at - timedelta(minutes=1),
+        },
+    }})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payer", ["owner", "other-payer"])
+async def test_tier_enabled_legacy_renewal_preserves_unlimited_family_capacity(setup, payer):
+    from test_google_billing import snapshot as legacy_snapshot
+    if payer != "owner":
+        await setup.db.users.insert_one({"id": payer, "family_group_id": "family"})
+    await expired_legacy(setup, account_id=payer)
+    client = provider(setup, legacy_snapshot(purchaser="legacy-" + payer))
+    state = await tiers.status(setup.db, "owner")
+    assert state["tier"] == "legacy_family_plan"
+    assert state["member_limit"] is None
+    assert client.snapshot.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_tier_enabled_legacy_boundary_outage_is_not_a_free_result(setup):
+    await expired_legacy(setup)
+    client = provider(setup, ([], [], {}))
+    client.snapshot.side_effect = TimeoutError()
+    with pytest.raises(HTTPException) as error:
+        await tiers.status(setup.db, "owner")
+    assert error.value.status_code == 503
+    saved = await setup.db.users.find_one({"id": "owner"})
+    assert saved["google_subscription"]["product_identifier"] == "family_plan:monthly"
+
+
+@pytest.mark.asyncio
+async def test_structural_legacy_boundary_waits_for_verification_instead_of_false_free(setup):
+    await expired_legacy(setup)
+    async def action(tx):
+        result = await tiers.resolve(tx, "family")
+        assert result["needs_verification"] is True
+        before = await tiers.begin_growth(tx, "family")
+        await tx.members.insert_one(row("synthetic-addition"))
+        await tiers.finish_growth(tx, "family", before)
+    import family_write_fence as fw
+    with pytest.raises(HTTPException) as error:
+        await fw.run(setup.db, ["family"], action)
+    assert error.value.status_code == 503
+    assert await setup.db.members.count_documents({"id": "synthetic-addition"}) == 0
+
+
+async def confirmed_expiration(setup, *, trial=False):
+    """Successful real Mongo projection, not a hand-written entitlement mirror."""
+    for n in range(2):
+        await setup.db.users.insert_one({"id": f"relative-{n}", "family_group_id": "family"})
+    data = snapshot(setup)
+    end = setup.at + timedelta(minutes=2)
+    data[0][0]["ends_at"] = end.timestamp() * 1000
+    data[0][0]["current_period_ends_at"] = end.timestamp() * 1000
+    data[1][0]["expires_at"] = end.timestamp() * 1000
+    data[0][0]["status"] = "trialing" if trial else "active"
+    client = provider(setup, data)
+    await google.reconcile(setup.db, "owner")
+    data[0][0].update(status="expired", gives_access=False)
+    data[1].clear()
+    setup.monkeypatch.setattr(google, "now", lambda: end)
+    setup.monkeypatch.setattr(tiers, "now", lambda: end)
+    await google.reconcile(setup.db, "owner")
+    return end, client
+
+
+@pytest.mark.asyncio
+async def test_confirmed_expiration_stages_gate_services_and_preserve_family_and_safety_records(setup):
+    import billing_expiration as expiry
+    end, _ = await confirmed_expiration(setup)
+    await setup.db.alerts.insert_one({"id": "untouched", "type": "sos", "resolved": False,
+                                     "family_group_id": "family", "owner_id": "owner", "member_id": "owner"})
+    await setup.db.reminders.insert_one({"id": "kept-medication", "family_group_id": "family"})
+    state = await tiers.status(setup.db, "owner")
+    assert state["member_limit"] == 3 and state["financial_state"] == "courtesy"
+    assert state["billing_access"]["full_access"]
+    at = end + timedelta(days=7)
+    setup.monkeypatch.setattr(tiers, "now", lambda: at)
+    assert (await expiry.require_service(setup.db, "family", "new_sos"))["stage"] == "sos_only"
+    with pytest.raises(HTTPException) as error:
+        await expiry.require_service(setup.db, "family", "medication")
+    assert error.value.status_code == 402
+    at = end + timedelta(days=14)
+    setup.monkeypatch.setattr(tiers, "now", lambda: at)
+    with pytest.raises(HTTPException):
+        await expiry.require_service(setup.db, "family", "new_sos")
+    await expiry.require_service(setup.db, "family", "incident_location", active_sos=True)
+    assert await setup.db.users.count_documents({"family_group_id": "family"}) == 3
+    assert await setup.db.alerts.count_documents({"id": "untouched", "resolved": False}) == 1
+    assert await setup.db.reminders.count_documents({"id": "kept-medication"}) == 1
+
+
+@pytest.mark.asyncio
+async def test_stage_notices_are_deduplicated_and_old_stage_or_departed_recipient_is_suppressed(setup):
+    import billing_access_notifications as notices
+    end, _ = await confirmed_expiration(setup)
+    assert await notices.prepare(setup.db, "family", at=end) == 3
+    assert await notices.prepare(setup.db, "family", at=end) == 0
+    rows = await setup.db.billing_access_notices.find({}).to_list(10)
+    await setup.db.users.update_one({"id": "relative-0"}, {"$set": {"family_group_id": "other"}})
+    at = end + timedelta(days=8)
+    setup.monkeypatch.setattr(tiers, "now", lambda: at)
+    setup.monkeypatch.setattr(notices, "datetime", SimpleNamespace(now=lambda tz: at))
+    push = AsyncMock(return_value=1)
+    for row in rows:
+        await notices.deliver(setup.db, row, push)
+    push.assert_not_awaited()
+    assert await setup.db.billing_access_notices.count_documents({"push_state": "suppressed"}) == 3
+
+
+@pytest.mark.asyncio
+async def test_paid_restoration_resumes_forward_only_and_trial_has_no_full_courtesy(setup):
+    import billing_expiration as expiry
+    end, client = await confirmed_expiration(setup, trial=True)
+    assert (await expiry.family_access(setup.db, "family"))["stage"] == "sos_only"
+    at = end + timedelta(days=8)
+    setup.monkeypatch.setattr(tiers, "now", lambda: at)
+    setup.monkeypatch.setattr(google, "now", lambda: at)
+    data = snapshot(setup)
+    client.snapshot.return_value = data
+    await google.reconcile(setup.db, "owner")
+    assert (await expiry.family_access(setup.db, "family"))["stage"] == "paid"
+    assert not await expiry.occurrence_allowed(setup.db, "family", end)
+    assert await expiry.occurrence_allowed(setup.db, "family", at)
+
+
+@pytest.mark.asyncio
+async def test_expired_sponsor_evidence_cannot_follow_a_changed_family_revision(setup):
+    import billing_expiration as expiry
+    await confirmed_expiration(setup)
+    await setup.db.family_groups.update_one({"id": "family"}, {"$set": {
+        "billing_sponsor_v1": {"owner_id": "owner", "sponsor_id": "owner", "revision": 1},
+    }})
+    access = await expiry.family_access(setup.db, "family")
+    assert access["full_access"] is False
+    assert access["stage"] != "courtesy"
+
+
+@pytest.mark.asyncio
+async def test_access_reads_are_snapshot_only_and_cannot_mutate_or_contend_on_family_fence(setup):
+    import billing_expiration as expiry
+    import billing_read_snapshot as reader
+    await confirmed_expiration(setup)
+    before = await setup.db.family_groups.find_one({"id": "family"})
+    assert (await expiry.family_access(setup.db, "family"))["stage"] == "courtesy"
+    after = await setup.db.family_groups.find_one({"id": "family"})
+    assert after == before
+    async def forbidden(tx):
+        await tx.users.update_one({"id": "owner"}, {"$set": {"unsafe": True}})
+    with pytest.raises(RuntimeError, match="cannot write"):
+        await reader.run(setup.db, ["family"], forbidden)
+
+
+@pytest.mark.asyncio
+async def test_actual_authenticated_request_dependency_preserves_recovery_and_existing_sos_actions(setup):
+    from starlette.requests import Request
+    from test_location_consent_write_race import server as S
+    end, _ = await confirmed_expiration(setup)
+    current = await setup.db.users.find_one({"id": "owner"})
+    setup.monkeypatch.setattr(S, "db", setup.db)
+    setup.monkeypatch.setattr(S, "get_authenticated_user", AsyncMock(return_value=current))
+    at = end + timedelta(days=7)
+    setup.monkeypatch.setattr(tiers, "now", lambda: at)
+    def request(path, method="POST"):
+        return Request({"type": "http", "path": "/api" + path, "method": method,
+                        "headers": [], "query_string": b""})
+    await S.get_current_user(request("/sos"))
+    with pytest.raises(HTTPException) as blocked:
+        await S.get_current_user(request("/reminders"))
+    assert blocked.value.status_code == 402
+    at = end + timedelta(days=14)
+    setup.monkeypatch.setattr(tiers, "now", lambda: at)
+    with pytest.raises(HTTPException):
+        await S.get_current_user(request("/sos"))
+    for path in ("/billing/tiers/reconcile", "/alerts/existing/resolve",
+                 "/alerts/existing/location-snapshot", "/family/leave", "/me/preferences"):
+        await S.get_current_user(request(path))
+    await S.get_current_user(request("/reminders", "GET"))
+
+
+@pytest.mark.asyncio
+async def test_legacy_stripe_expiration_is_not_migrated_into_new_silver_gold_restrictions(setup):
+    import billing_expiration as expiry
+    for n in range(2):
+        await setup.db.users.insert_one({"id": f"legacy-relative-{n}", "family_group_id": "family"})
+    legacy = {"stripe_subscription_id": "synthetic-legacy", "status": "canceled",
+              "plan": "family_plan", "current_period_end": setup.at - timedelta(days=20)}
+    await setup.db.users.update_one({"id": "owner"}, {"$set": {"subscription": legacy}})
+    original = await setup.db.users.find_one({"id": "owner"})
+    assert (await expiry.family_access(setup.db, "family"))["stage"] == "legacy"
+    saved = await setup.db.users.find_one({"id": "owner"})
+    assert saved["subscription"] == original["subscription"]
+
+
+@pytest.mark.asyncio
+async def test_real_medication_worker_pauses_without_deletion_and_resumes_only_future_slots(setup):
+    import med_scheduler
+    end, client = await confirmed_expiration(setup)
+    await setup.db.members.update_one({"id": "owner-profile"}, {"$set": {
+        "owner_id": "owner", "name": "Synthetic patient",
+    }})
+    await setup.db.users.update_one({"id": "owner"}, {"$set": {"timezone": "UTC"}})
+    at = end + timedelta(days=7)
+    await setup.db.reminders.insert_one({
+        "id": "retained-dose", "member_id": "owner-profile", "owner_id": "owner",
+        "family_group_id": "family", "category": "medication", "title": "Synthetic dose",
+        "times": [{"time": at.strftime("%H:%M")}],
+    })
+    await med_scheduler.ensure_indexes(setup.db)
+    push = AsyncMock(return_value=1)
+    async def tick(when):
+        setup.monkeypatch.setattr(tiers, "now", lambda: when)
+        return await med_scheduler.process_pending_notifications(
+            setup.db, now_utc=when, push_to_user=push, push_to_family_group=push,
+        )
+    await tick(at)
+    push.assert_not_awaited()
+    assert await setup.db.reminders.count_documents({"id": "retained-dose"}) == 1
+    at = end + timedelta(days=8)
+    setup.monkeypatch.setattr(google, "now", lambda: at)
+    setup.monkeypatch.setattr(tiers, "now", lambda: at)
+    client.snapshot.return_value = snapshot(setup)
+    await google.reconcile(setup.db, "owner")
+    await tick(at)
+    push.assert_not_awaited()
+    future = at + timedelta(minutes=1)
+    await setup.db.reminders.update_one({"id": "retained-dose"}, {"$set": {
+        "times": [{"time": future.strftime("%H:%M")}],
+    }})
+    await tick(future)
+    assert push.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_dashboard_access_endpoint_is_authenticated_read_only_and_never_calls_provider(setup):
+    end, provider_client = await confirmed_expiration(setup)
+    before_calls = provider_client.snapshot.await_count
+    before = await setup.db.users.find_one({"id": "owner"})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app),
+                                base_url="http://synthetic.invalid") as client:
+        denied = await client.get("/api/billing/tiers/access")
+        assert denied.status_code == 401
+        result = await client.get("/api/billing/tiers/access", headers={"x-synthetic-account": "owner"})
+    assert result.status_code == 200
+    assert result.json()["account_id"] == "owner"
+    assert result.json()["stage"] == "courtesy"
+    assert provider_client.snapshot.await_count == before_calls
+    assert await setup.db.users.find_one({"id": "owner"}) == before
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["active", "trialing"])
 async def test_replacement_requires_explicit_policy_and_verified_original_sponsor(setup, status):
@@ -247,7 +505,8 @@ async def test_provider_grace_requires_live_provider_evidence_not_seven_day_exte
     state = await tiers.status(setup.db, "owner")
     assert state["financial_state"] == "provider_grace"
     assert setup.at < state["verification_valid_until"] <= google.now() + timedelta(minutes=5)
-    assert state["application_grace_enabled"] is False
+    assert state["application_grace_enabled"] is True
+    assert state["billing_access"]["stage"] == "paid"
     setup.monkeypatch.setattr(tiers, "now", lambda: setup.at + timedelta(minutes=6))
     after = await tiers.status(setup.db, "owner", refresh_expired=False)
     assert after["financial_state"] == "no_verified_paid_access"
@@ -262,7 +521,7 @@ async def test_cancellation_retains_paid_capacity_until_exact_expiry_no_unlimite
     setup.monkeypatch.setattr(tiers, "now", lambda: before["paid_through"])
     after = await tiers.status(setup.db, "owner", refresh_expired=False)
     assert after["financial_state"] == "no_verified_paid_access" and after["member_limit"] == 2
-    assert after["safety_restrictions_enabled"] is False
+    assert after["safety_restrictions_enabled"] is True
     assert after["protected_access"] == ["account_management", "billing_recovery", "existing_records", "active_sos"]
 
 
@@ -439,7 +698,7 @@ async def test_sponsorship_routes_require_owner_and_target_confirmation(setup):
 
 
 @pytest.mark.asyncio
-async def test_confirmed_expiration_preserves_google_management_ownership(setup):
+async def test_missing_provider_row_preserves_known_dates_and_google_management_ownership(setup):
     client = provider(setup, snapshot(setup))
     await google.reconcile(setup.db, "owner")
     client.snapshot.return_value = ([], [], {})
@@ -448,9 +707,10 @@ async def test_confirmed_expiration_preserves_google_management_ownership(setup)
     assert google.owns_purchase(user)
     assert not google.needs_access_check(user)  # Never spin the legacy verifier.
     status = await billing.build_status_payload(user, setup.db)
-    assert status["plan"] == "free" and status["member_limit"] == 2
+    assert status["plan"] == "family_plan" and status["member_limit"] == 3
+    assert status["application_access_only"] is True
     assert status["billing_provider"] == "google_play" and status["is_billing_owner"]
-    assert status["silver_gold"]["financial_state"] == "no_verified_paid_access"
+    assert status["silver_gold"]["financial_state"] == "verification_pending"
 
 
 @pytest.mark.asyncio

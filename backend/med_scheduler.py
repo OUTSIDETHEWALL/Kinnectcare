@@ -20,6 +20,7 @@ tab shows a complete history of activity (per user requirement).
 from __future__ import annotations
 
 import asyncio
+import billing_expiration
 import family_write_fence as fw
 import logging
 from datetime import datetime, timedelta, timezone
@@ -411,6 +412,9 @@ async def _finish_occurrence_family_claim(
 
 
 async def _current_reminder_target(db, reminder_id, member_id, family_group_id):
+    import billing_expiration
+    if not await billing_expiration.ordinary_allowed(db, family_group_id):
+        return None
     return (
         await db.reminders.find_one({
             "id": reminder_id, "member_id": member_id, "family_group_id": family_group_id,
@@ -913,6 +917,11 @@ async def _recover_stale_family_deliveries(
         family_group_id = rem.get("family_group_id") or member.get("family_group_id")
         if not family_group_id:
             continue
+        import billing_expiration
+        if not await billing_expiration.occurrence_allowed(
+            db, family_group_id, claimed_at, at=now_utc,
+        ):
+            continue
         slot_time = context["slot_time"]
         local_date = context["local_date"]
         if await _has_taken_log_after(
@@ -1044,6 +1053,8 @@ async def process_pending_notifications(
 
         member_name = member.get("name") or rem.get("member_name") or "your loved one"
 
+        if not await billing_expiration.ordinary_allowed(db, family_group_id, at=now_utc):
+            continue
         # Resolve recipient for SELF notification.  Prefer explicit member.user_id
         # (the senior's own account), else the owner who tracks them.
         self_user_id = member.get("user_id") or member.get("owner_id") or rem.get("owner_id")
@@ -1075,6 +1086,10 @@ async def process_pending_notifications(
                         <= STAGE_MAX_STALE_MIN[STAGE_FAMILY]):
                     resolved = {**previous, "delta_min": previous_delta}
             delta_min = resolved["delta_min"]
+            if not await billing_expiration.occurrence_allowed(
+                db, family_group_id, resolved["slot_utc"], at=now_utc,
+            ):
+                continue
             slot_utc = resolved["slot_utc"]
             local_date = resolved["local_date"]
             occurrence_id = build_occurrence_id(

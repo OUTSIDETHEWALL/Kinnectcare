@@ -77,6 +77,7 @@ describe('RootNav location recovery independent of notification onboarding', () 
     jest.doMock('react-native-safe-area-context', () => ({
       SafeAreaProvider: ({ children }: any) => children,
       SafeAreaView: 'SafeAreaView',
+      useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
     }));
     jest.doMock('expo-status-bar', () => ({ StatusBar: () => null }));
     jest.doMock('react-native', () => ({
@@ -257,6 +258,18 @@ describe('RootNav location recovery independent of notification onboarding', () 
     expect(recovery).toHaveBeenCalledWith('owner', expect.any(Function));
     expect((recovery.mock.calls[0][1] as () => string)()).toBe('owner');
     expect(enabled).toBe(true);
+  });
+  it('billing notice taps use the approved plan route only after current authentication gates clear', async () => {
+    await mount();
+    const callback = () => require('../push').useNotificationListeners.mock.calls.at(-1)[0];
+    callback()({ type: 'billing_access', screen: 'https://untrusted.invalid' });
+    expect(router.replace).toHaveBeenCalledWith('/upgrade');
+    router.replace.mockClear();
+    auth.user = null;
+    await act(async () => { tree!.update(React.createElement(Root)); });
+    await flush();
+    expect(() => callback()({ type: 'billing_access' })).toThrow('waiting for authenticated navigation');
+    expect(router.replace).not.toHaveBeenCalledWith('/upgrade');
   });
   it.each(behaviors)('actual RootNav repairs a disabled tracker with notification query %s', async behavior => {
     notificationBehavior(behavior);

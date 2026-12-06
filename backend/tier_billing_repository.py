@@ -14,7 +14,10 @@ from tier_billing_grants import TierGrant
 from tier_billing_policy import GrandfatherDecision, PLANS, grandfather_eligibility, utc
 
 
-def transaction(tx, family_id):
+def transaction(tx, family_id, *, read=False):
+    from billing_read_snapshot import Snapshot
+    if read and isinstance(tx, Snapshot) and family_id in tx.read_families:
+        return
     if not isinstance(tx, fw.SessionDatabase) or family_id not in tx.families:
         raise RuntimeError("Billing changes require the existing family transaction fence")
 
@@ -33,7 +36,7 @@ async def sponsor_state(tx, family_id):
     Legacy entitlement preservation is separate and must not use this filter
     to revoke an existing non-owner subscriber.
     """
-    transaction(tx, family_id)
+    transaction(tx, family_id, read=True)
     group = await tx.family_groups.find_one({"id": family_id})
     if not group:
         raise HTTPException(409, "Family is no longer available.")
@@ -152,11 +155,12 @@ async def persist_grandfather(tx, family_id, account_id, *, at):
         return grandfather_eligibility(user, None, at=current)
     policy = await tx.billing_policy_state.find_one({"id": "silver_gold_v1"})
     activation = None
-    if policy and policy.get("state") == "active":
+    if policy and policy.get("state") in ("active", "paused"):
         activation = policy.get("activation_at")
         if utc(activation) is None or utc(activation) > current:
             raise HTTPException(503, "The billing activation record needs review.")
-    decision = grandfather_eligibility(user, activation, at=current)
+    decision = grandfather_eligibility(user, activation, at=current,
+                                       activation_epoch=(policy or {}).get("activation_epoch"))
     if decision.state == "eligible" and user.get("billing_grandfather_v1") is None:
         award = {
             "account_id": account_id, "eligible": True,
@@ -176,6 +180,7 @@ async def persist_grandfather(tx, family_id, account_id, *, at):
 
 async def reconcile_verified_grants(
     tx, family_id, account_id, grants, *, sponsor_revision, environment, at, has_purchase=False,
+    expiration=None,
 ):
     """Persist ONLY output of the server's verified provider projection.
 
@@ -233,6 +238,8 @@ async def reconcile_verified_grants(
         "has_purchase": bool(serialized) or has_purchase
         or bool((previous or {}).get("has_purchase") or (previous or {}).get("grants")),
     }
+    if expiration is not None:
+        mirror["expiration"] = expiration
     if previous:
         checked = utc(previous.get("checked_at"))
         if checked is None or checked > current:
@@ -264,7 +271,7 @@ async def authorized_tier_grants(tx, family_id, *, environment, at):
     Expiry is enforced even when no webhook or worker has run. This is NOT a
     substitute for the separate legacy-entitlement preservation path.
     """
-    transaction(tx, family_id)
+    transaction(tx, family_id, read=True)
     current = observed(at)
     if environment not in ("sandbox", "production"):
         raise ValueError("An explicit verified environment is required")

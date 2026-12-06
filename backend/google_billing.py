@@ -79,8 +79,13 @@ def approved_test_account(user):
     return environments.approved(user)
 
 
-def purchases_enabled(user=None):
-    if not approved_test_account(user):
+def purchases_enabled(user=None, *, public=False):
+    public_approved = (
+        public and os.getenv("SILVER_GOLD_PUBLIC_PURCHASES_ENABLED") == "true"
+        and os.getenv("SILVER_GOLD_BILLING_ENABLED") == "true"
+        and environments.select(user) == "production"
+    )
+    if (public and not public_approved) or (not public and not approved_test_account(user)):
         return False
     if not reconciliation_enabled() or emergency_access_disabled():
         return False

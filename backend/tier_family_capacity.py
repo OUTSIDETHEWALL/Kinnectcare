@@ -24,7 +24,9 @@ async def population(tx, family_id):
     A linked account/self profile is one person, not two. Userless profiles are
     individual dependents. No user or history record is created or repaired here.
     """
-    _transaction(tx, family_id)
+    from billing_read_snapshot import Snapshot
+    if not isinstance(tx, Snapshot) or family_id not in tx.read_families:
+        _transaction(tx, family_id)
     people = set()
     async for user in tx.users.find({"family_group_id": family_id}, {"id": 1}):
         if not user.get("id"):

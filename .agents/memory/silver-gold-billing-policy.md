@@ -19,7 +19,13 @@ The family owner is the initial designated subscription sponsor. Handoffs must b
 
 On expiration, preserve members, records, history, account management, billing recovery, existing-record access and active SOS. Implement these protections, but propose other caregiving/safety grace and restricted states for approval before enforcing them. Prefer immediate upgrades and next-renewal downgrades using supported store billing adjustments, never custom proration.
 
-Do not activate the proposed seven-day application grace or independently extend paid access. Cancellation preserves actual paid-through access; honor verified provider grace/entitlement states. Before restricting medication reminders, check-ins, GPS or SOS, present a feature-by-feature safety and state-transition proposal. Do not permit indefinite unrestricted paid access after expiration.
+The owner approved isolated development of seven days of full courtesy access after confirmed Silver/Gold entitlement expiration, followed by seven days of SOS-only protection, then restricted access with a clear resubscription path. Preserve accounts, family relationships, medications, history and existing active SOS throughout. Notify holders and affected family members. Cancellation alone never restricts access; honor verified paid-through dates and provider grace, and promptly restore verified renewals. Handle unpaid trials separately without repeated-trial courtesy abuse.
+
+The owner explicitly confirmed that the new expiration stages apply to **Silver/Gold only**. Legacy Stripe and legacy Google plans retain their existing access rules.
+
+**Why:** The owner approved this staged safety policy and selected Silver/Gold-only scope to protect legacy subscribers.
+
+**How to apply:** Implement and test locally, keeping legacy renewal-boundary verification independent. Live activation, configuration changes and every release action still require separate approval. Do not permit indefinite unrestricted paid-feature access after Silver/Gold expiration.
 
 Gold monthly is the approved proposed CHRIS30 subscription: 30 days on Google, one month on Apple, replacing rather than stacking with the 14-day trial. Campaign activation is not authorized.
 

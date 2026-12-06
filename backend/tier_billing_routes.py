@@ -30,6 +30,26 @@ def router(db, get_current_user):
     async def status(current=Depends(get_current_user)):
         return await require_policy(current["id"])
 
+    @routes.get("/billing/tiers/access")
+    async def access(current=Depends(get_current_user)):
+        # Dashboard notice only: no provider I/O or mutation/startup gate.
+        import billing_expiration
+        fresh = await db.users.find_one({"id": current["id"]})
+        if not fresh or not fresh.get("family_group_id"):
+            raise HTTPException(401, "Account unavailable")
+        result = await billing_expiration.family_access(db, fresh["family_group_id"])
+        return {**result, "account_id": fresh["id"]}
+
+    @routes.get("/billing/tiers/notices")
+    async def notices(current=Depends(get_current_user)):
+        fresh = await db.users.find_one({"id": current["id"]})
+        if not fresh:
+            raise HTTPException(401, "Account unavailable")
+        return await db.billing_access_notices.find(
+            {"user_id": fresh["id"], "family_id": fresh.get("family_group_id")},
+            {"_id": 0, "text": 1, "stage": 1, "access": 1, "created_at": 1},
+        ).sort("created_at", -1).limit(50).to_list(50)
+
     @routes.post("/billing/tiers/reconcile")
     async def reconcile(payload: Empty, current=Depends(get_current_user)):
         state = await require_policy(current["id"])

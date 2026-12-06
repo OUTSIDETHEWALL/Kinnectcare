@@ -199,7 +199,7 @@ export function purchaseGoogleTierPlan(
     } as BillingStatus)) {
       throw new Error('This purchase is not currently authorized. No purchase was started.');
     }
-    if (context.binding.silver_gold?.can_replace) {
+    if (context.binding.silver_gold?.can_replace || context.binding.silver_gold?.owns_subscription) {
       // Manual plan changes require a fresh authoritative provider observation.
       // Never put this call in authentication, SOS or location tracking.
       await api.post('/billing/tiers/reconcile', {});

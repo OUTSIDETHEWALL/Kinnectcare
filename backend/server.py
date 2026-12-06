@@ -803,6 +803,8 @@ async def get_current_user(
     user = await get_authenticated_user(request, creds)
     # Ensure user has a family_group_id (lazy-creates for legacy users)
     await fg.ensure_family_group(db, user)
+    import billing_expiration
+    await billing_expiration.authorize_request(db, user, request)
     # Presence middleware deliberately reads this only after the dependency
     # has fully authenticated the request and its family setup has succeeded.
     request.state.current_user = user
@@ -962,7 +964,7 @@ async def push_to_user(user_id: str, title: str, body: str, data: dict) -> int:
     """
     user = await db.users.find_one(
         {"id": user_id},
-        {"_id": 0, "push_tokens": 1, "quiet_hours": 1, "timezone": 1},
+        {"_id": 0, "push_tokens": 1, "quiet_hours": 1, "timezone": 1, "family_group_id": 1},
     )
     if not user:
         return 0
@@ -972,6 +974,11 @@ async def push_to_user(user_id: str, title: str, body: str, data: dict) -> int:
 
     # ----- Quiet Hours gate -----
     push_type = (data or {}).get("type") or ""
+    if user.get("family_group_id"):
+        import billing_expiration
+        data = await billing_expiration.prepare_push(db, user["family_group_id"], data)
+        if data is None:
+            return 0
     BYPASS_TYPES = {
         "sos",
         "request_location_refresh",
@@ -1110,6 +1117,10 @@ async def push_to_family_group(family_group_id: str, title: str, body: str, data
     which is already caller-specific in practice).
     """
     if not family_group_id:
+        return 0
+    import billing_expiration
+    data = await billing_expiration.prepare_push(db, family_group_id, data)
+    if data is None:
         return 0
     if isinstance(data, dict) and "_source_tag" not in data:
         # Non-destructive — attach a lightweight breadcrumb.
@@ -1796,7 +1807,15 @@ async def _verify_otp_transaction(data: OtpVerify, db):
                 new_user=doc, link_by_name=True,
             )
         else:
-            await db.users.insert_one(doc)
+            async def register(tx):
+                from tier_public_activation import registration_stamp
+                await registration_stamp(tx, doc)
+                await tx.users.insert_one(doc)
+            import tier_billing_runtime as tiers
+            if tiers.enabled():
+                await fw.run(db, [], register)
+            else:
+                await db.users.insert_one(doc)
         if invite_code:
             logger.info(
                 "[invite-accept] user_authenticated path=signup_new user=%s",
@@ -3753,7 +3772,24 @@ async def update_member_location(member_id: str, data: LocationUpdate, current=D
         # MongoDB supplies this timestamp atomically in the same write as the
         # coordinates and trace, so concurrent uploads cannot split the chain.
         mongo_update["$currentDate"] = {"location_pipeline_mongo_write_at": True}
-    r = await db.members.update_one(filter_doc, mongo_update)
+    async def publish_location(tx):
+        import billing_expiration
+        access = await billing_expiration.family_access(tx, current["family_group_id"])
+        emergency = None
+        if not access["full_access"] and is_self:
+            emergency = await billing_expiration.active_incident_for_subject(
+                tx, current["family_group_id"], current["id"], member_id,
+            )
+        await billing_expiration.require_service(
+            tx, current["family_group_id"], "routine_location", active_sos=bool(emergency),
+        )
+        return await tx.members.update_one(filter_doc, mongo_update)
+    import billing_expiration
+    ordinary_access = await billing_expiration.ordinary_allowed(db, current["family_group_id"])
+    # Ordinary telemetry never takes a structural write fence. Only the
+    # restricted-stage active-SOS exception must serialize against resolution.
+    r = (await db.members.update_one(filter_doc, mongo_update) if ordinary_access
+         else await fw.run(db, [current["family_group_id"]], publish_location))
 
     write_accepted: bool
     rejection_reason: Optional[str]
@@ -5789,19 +5825,28 @@ def _billing_required():
 
 api_router.include_router(google_billing_routes.router(db, get_current_user))
 _google_billing_worker = None
+_billing_access_worker = None
 
 
 @app.on_event("startup")
 async def start_google_billing_worker():
-    global _google_billing_worker
+    global _google_billing_worker, _billing_access_worker
     if google_billing.reconciliation_enabled():
         # Optional billing must not gate SOS or the rest of API startup.
         # Its worker retries initialization; billing routes fail closed.
         _google_billing_worker = asyncio.create_task(google_billing.worker(db))
+    import billing_access_notifications
+    _billing_access_worker = asyncio.create_task(billing_access_notifications.worker(db, push_to_user))
 
 
 @app.on_event("shutdown")
 async def stop_google_billing_worker():
+    if _billing_access_worker:
+        _billing_access_worker.cancel()
+        try:
+            await _billing_access_worker
+        except asyncio.CancelledError:
+            pass
     if _google_billing_worker:
         _google_billing_worker.cancel()
         try:
@@ -6730,6 +6775,9 @@ async def request_location_refresh(
             f"[refresh-pipeline] STAGE=emergency_reserved request_id={request_id} "
             f"alert_id={sos_alert_id}"
         )
+    else:
+        import billing_expiration
+        await billing_expiration.require_service(db, family_id, "routine_location")
 
     import time as _t
     now = _t.time()

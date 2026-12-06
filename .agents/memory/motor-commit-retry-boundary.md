@@ -31,3 +31,15 @@ success and an isolated commit-retry test did not exercise that total cost.
 with per-command latency and delayed/uncertain commit acknowledgment. Keep the
 deadline finite, below the client request timeout, and preserve cancellation,
 authorization, atomicity, and post-commit-only delivery.
+
+Concurrency tests must distinguish callback entry from committed ordering.
+A competing transaction can commit first and force the earlier callback to
+retry; an event set by that earlier attempt is not proof it still owns a lock.
+
+**Why:** A real registration/activation race followed that legal optimistic
+retry order. Requiring the competing task to remain blocked falsely reported
+an isolation failure.
+
+**How to apply:** Assert final committed authorization/order and callback
+attempt identity, including timestamp-precision ties, rather than assuming
+which transaction must wait.

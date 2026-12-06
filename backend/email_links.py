@@ -213,6 +213,8 @@ async def join_family_code(db, user_id, code, *, new_user=None, link_by_name=Fal
         capacity_before = await tiers.begin_growth(tx, target["id"])
         if user is None:
             user = dict(new_user)
+            from tier_public_activation import registration_stamp
+            await registration_stamp(tx, user)
             await tx.users.insert_one(user)
             # Preserve retained OTP's unique-name linkage, but make it part of
             # the same transaction, after destination admission and validation.
@@ -264,6 +266,8 @@ async def accept_legacy_invitation(db, token, *, user_id=None, new_user=None):
                 await fw.acquire(tx, [target["id"]])
                 capacity_before = await tiers.begin_growth(tx, target["id"])
             user = dict(new_user)
+            from tier_public_activation import registration_stamp
+            await registration_stamp(tx, user)
             await tx.users.insert_one(user)
         else:
             capacity_before = None
@@ -450,6 +454,8 @@ def build_router(db, get_current_user, send_email, make_token, public_user):
                 user = {"_id": account_key(rec["email"]), "id": str(uuid.uuid4()), "email": rec["email"], "full_name": name,
                         "location_sharing_enabled": False,
                         "timezone": tz, "push_tokens": [], "created_at": datetime.now(timezone.utc)}
+                from tier_public_activation import registration_stamp
+                await registration_stamp(tx, user)
                 await tx.users.insert_one(user)
                 if inv:
                     await join_verified(tx, user, inv, target)

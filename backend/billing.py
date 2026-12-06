@@ -633,9 +633,13 @@ async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_
             payload.update(billing_provider="google_play", is_billing_owner=True,
                            manage_url="https://play.google.com/store/account/subscriptions")
             payload["billing_providers"] = ["google_play"]
-        if tier_status["financial_state"] in ("verified_paid", "provider_grace"):
+        application_only = (
+            tier_status["financial_state"] in ("courtesy", "verification_pending")
+            and tier_status.get("billing_access", {}).get("full_access") is True
+        )
+        if tier_status["financial_state"] in ("verified_paid", "provider_grace") or application_only:
             payload.update(
-                plan="family_plan", plan_label=tier_status["tier"].title(),
+                plan="family_plan", plan_label=tier_status["tier"].removeprefix("courtesy_").title(),
                 interval=tier_status["interval"],
                 status="in_grace_period" if tier_status["financial_state"] == "provider_grace" else "active",
                 billing_provider="google_play", current_period_end=tier_status["current_period_end"]
@@ -644,4 +648,9 @@ async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_
                 manage_url="https://play.google.com/store/account/subscriptions",
                 is_billing_owner=tier_status["is_sponsor"],
             )
+            if application_only:
+                # Build 83 reads this as application access. The financial
+                # state/paid dates remain separate; no provider grant is forged.
+                payload["application_access_only"] = True
+                payload["application_access_stage"] = tier_status["financial_state"]
     return payload

@@ -256,7 +256,8 @@ async def test_real_sandbox_tier_capacity_and_public_grandfather_state_are_prese
     await google.reconcile(isolated.db, "owner", SimpleNamespace(snapshot=AsyncMock(return_value=evidence(isolated))))
     state = await tiers.status(isolated.db, "owner", persist=True)
     assert state["tier"] == "silver" and state["member_limit"] == 3
-    assert state["application_grace_enabled"] is False and state["safety_restrictions_enabled"] is False
+    assert state["application_grace_enabled"] is True and state["safety_restrictions_enabled"] is True
+    assert state["billing_access"]["stage"] == "paid"
     assert "billing_grandfather_v1" not in await isolated.db.users.find_one({"id": "owner"})
     public = await isolated.db.billing_policy_state.find_one({"id": "silver_gold_v1"})
     assert public["state"] == "draft" and "activation_at" not in public

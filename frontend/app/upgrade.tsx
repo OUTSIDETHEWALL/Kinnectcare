@@ -190,6 +190,7 @@ export default function UpgradeScreen() {
           paidThrough={tierStatus.paid_through ? new Date(tierStatus.paid_through).toLocaleDateString() : null}
           cancelAtPeriodEnd={tierStatus.cancel_at_period_end}
           providerGrace={tierStatus.financial_state === 'provider_grace'}
+          billingAccess={tierStatus.billing_access}
           onPurchase={id => { void complete(() => tiers.purchase(id)); }}
           onRestore={() => { void complete(tiers.restore); }}
           onManage={() => { void onManage(); }} />

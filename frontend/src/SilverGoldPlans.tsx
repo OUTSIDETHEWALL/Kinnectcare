@@ -25,6 +25,9 @@ export type TierPlanOption = {
 };
 
 type SilverGoldPlansProps = {
+  billingAccess?: {
+    stage: string; courtesy_until?: string; sos_until?: string;
+  };
   options: TierPlanOption[];
   memberCount: number;
   memberLimit: number | null;
@@ -58,6 +61,7 @@ const PLAN_DETAILS = {
 } as const;
 
 export default function SilverGoldPlans({
+  billingAccess,
   options,
   memberCount,
   memberLimit,
@@ -124,6 +128,27 @@ export default function SilverGoldPlans({
           Both plans include the same safety and caregiving features. Choose by how many people need access.
         </Text>
       </View>
+      {billingAccess && ['courtesy', 'sos_only', 'restricted', 'verification_pending'].includes(billingAccess.stage) ? (
+        <View style={styles.capacityCard} accessibilityLiveRegion="polite" testID="billing-access-stage">
+          <Text style={styles.sectionLabel}>
+            {billingAccess.stage === 'courtesy' ? 'FULL COURTESY ACCESS' :
+              billingAccess.stage === 'sos_only' ? 'SOS-ONLY PROTECTION' :
+                billingAccess.stage === 'restricted' ? 'SUBSCRIPTION REQUIRED' : 'VERIFICATION PENDING'}
+          </Text>
+          <Text style={styles.capacityCopy}>
+            {billingAccess.stage === 'courtesy'
+              ? `All plan features continue until ${new Date(billingAccess.courtesy_until!).toLocaleString()}. Then routine GPS sharing, medication/routine alerts and check-ins pause; SOS-only protection continues until ${new Date(billingAccess.sos_until!).toLocaleString()}.`
+              : billingAccess.stage === 'sos_only'
+                ? `Routine GPS sharing, medication/routine alerts and check-ins are paused. Use another care arrangement. New SOS remains available until ${new Date(billingAccess.sos_until!).toLocaleString()}.`
+                : billingAccess.stage === 'restricted'
+                  ? 'New paid services and new SOS requests are unavailable. Resubscribe to restore access.'
+                  : 'Your billing state could not yet be verified. Restore or verify your purchase before relying on new paid services.'}
+          </Text>
+          <Text style={styles.capacityCopy}>
+            Your account, family and saved records are preserved. An already-active SOS is never interrupted.
+          </Text>
+        </View>
+      ) : null}
 
       {currentTier ? (
         <View style={styles.statusCard} accessibilityLiveRegion="polite">

@@ -29,6 +29,9 @@ def router(db, get_current_user):
         purchase_available = google.purchases_enabled(fresh)
         import tier_billing_runtime as tiers
         tier_status = await tiers.status(db, current["id"])
+        purchase_available = purchase_available or bool(
+            tier_status and (tier_status["can_purchase"] or tier_status["can_replace"])
+        )
         return {
             "user_id": current["id"], "app_user_id": app_user_id,
             "can_purchase": purchase_available and not paid and tier_status is None,

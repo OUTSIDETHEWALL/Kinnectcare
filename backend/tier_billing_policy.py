@@ -48,7 +48,7 @@ class GrandfatherDecision:
     reason: str
 
 
-def grandfather_eligibility(user, activation_at, *, at):
+def grandfather_eligibility(user, activation_at, *, at, activation_epoch=None):
     """Dry-run only: does not establish a cutoff or persist a lifetime award.
 
     Existing server-issued awards remain attached to the account, independent
@@ -80,7 +80,15 @@ def grandfather_eligibility(user, activation_at, *, at):
     created = utc(user.get("created_at"))
     if not user.get("id") or created is None or created > current:
         return GrandfatherDecision("review", GRANDFATHER_LIMIT, "registration_requires_review")
-    if created < cutoff:
+    registration_epoch = user.get("billing_registration_epoch")
+    if registration_epoch is not None and activation_epoch is not None:
+        if (type(registration_epoch) is not int or type(activation_epoch) is not int
+                or min(registration_epoch, activation_epoch) < 1):
+            return GrandfatherDecision("review", GRANDFATHER_LIMIT, "invalid_registration_epoch")
+        before = registration_epoch < activation_epoch
+    else:
+        before = created < cutoff
+    if before:
         return GrandfatherDecision("eligible", GRANDFATHER_LIMIT, "registered_before_activation")
     return GrandfatherDecision("ineligible", 0, "registered_at_or_after_activation")
 

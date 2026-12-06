@@ -16,6 +16,7 @@ export type TierBillingStatus = {
   is_sponsor: boolean;
   can_purchase: boolean;
   can_replace?: boolean;
+  owns_subscription?: boolean;
   replacement_source?: TierReplacementSource | null;
   offering_id: string;
   products: TierProduct[];
@@ -25,8 +26,16 @@ export type TierBillingStatus = {
   current_period_end: string | null;
   cancel_at_period_end: boolean;
   interval?: 'month' | 'year' | null;
-  application_grace_enabled: false;
-  safety_restrictions_enabled: false;
+  application_grace_enabled: boolean;
+  safety_restrictions_enabled: boolean;
+  billing_access?: {
+    stage: 'legacy' | 'paid' | 'grandfathered' | 'courtesy' | 'sos_only' | 'restricted' | 'verification_pending';
+    full_access: boolean;
+    new_sos: boolean;
+    courtesy_until?: string;
+    sos_until?: string;
+    resubscribe_path?: string;
+  };
 };
 
 export type TierReplacementSource = {

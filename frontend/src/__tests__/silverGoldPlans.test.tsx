@@ -47,6 +47,21 @@ function press(tree: ReturnType<typeof TestRenderer.create>, testID: string) {
   act(() => element.props.onPress());
 }
 
+test.each(['courtesy', 'sos_only', 'restricted', 'verification_pending'])(
+  'shows truthful %s coverage and preserves recovery instructions', stage => {
+    const tree = mount(props({ billingAccess: {
+      stage, courtesy_until: '2026-12-12T00:00:00Z', sos_until: '2026-12-19T00:00:00Z',
+    } }));
+    const notice = tree.root.findByProps({ testID: 'billing-access-stage' });
+    const text = notice.findAllByType(Text).map(
+      (node: { props: { children: React.ReactNode } }) => node.props.children,
+    ).join(' ');
+    expect(text).toContain('Your account, family and saved records are preserved.');
+    expect(text).toContain('already-active SOS is never interrupted');
+    tree.unmount();
+  },
+);
+
 test('an existing annual subscriber initially sees annual terms and cannot buy the exact current plan again', () => {
   const onPurchase = jest.fn();
   const currentOptions = options.map(p => p.id === 'silver-year-sdk'
