@@ -35,6 +35,7 @@ type SilverGoldPlansProps = {
   overCapacity: boolean;
   canPurchase: boolean;
   busy: boolean;
+  loadingPrices?: boolean;
   error: string | null;
   paidThrough?: string | null;
   cancelAtPeriodEnd?: boolean;
@@ -69,6 +70,7 @@ export default function SilverGoldPlans({
   overCapacity,
   canPurchase,
   busy,
+  loadingPrices = false,
   error,
   paidThrough,
   cancelAtPeriodEnd = false,
@@ -100,7 +102,8 @@ export default function SilverGoldPlans({
   );
   const tierOptions = options.filter(option => option.tier === selectedTier);
   const noPlans = options.length === 0;
-  const purchaseDisabled = busy || !canPurchase || !selectedOption || !!selectedOption.unavailableReason;
+  const purchaseDisabled = loadingPrices || busy || !canPurchase || !selectedOption || !!selectedOption.unavailableReason;
+  const missingPrice = loadingPrices ? 'Loading…' : 'Not available';
   const stackTierCards = width < 390 || fontScale > 1.2;
   const limit = memberLimit ?? (currentTier ? PLAN_DETAILS[currentTier].limit : PLAN_DETAILS[selectedTier].limit);
   const limitText = limit === 1 ? '1 person total, including the account holder' : `${limit} people total, including the account holder`;
@@ -112,7 +115,7 @@ export default function SilverGoldPlans({
   const selectedSavings = savingsForTier(selectedTier);
 
   const purchase = () => {
-    if (canPurchase && !busy && selectedOption && !selectedOption.unavailableReason) onPurchase(selectedOption.id);
+    if (canPurchase && !loadingPrices && !busy && selectedOption && !selectedOption.unavailableReason) onPurchase(selectedOption.id);
   };
 
   return (
@@ -211,7 +214,7 @@ export default function SilverGoldPlans({
               testID={`select-${planTier}`}
               accessibilityRole="button"
               accessibilityState={{ selected }}
-              accessibilityLabel={`${detail.name}, ${detail.limit} people total including the account holder. Monthly ${monthly?.price ?? 'not available'}; annual ${annual?.price ?? 'not available'}${savings === null ? '' : `; save ${savings.toFixed(1)} percent annually`}`}
+              accessibilityLabel={`${detail.name}, ${detail.limit} people total including the account holder. Monthly ${monthly?.price ?? missingPrice}; annual ${annual?.price ?? missingPrice}${savings === null ? '' : `; save ${savings.toFixed(1)} percent annually`}`}
               onPress={() => setSelectedTier(planTier)}
               style={[
                 styles.tierChoice,
@@ -229,11 +232,11 @@ export default function SilverGoldPlans({
               <Text style={styles.tierHolder}>including the account holder</Text>
               <View style={styles.cardPricing}>
                 <View style={styles.cardPriceRow}>
-                  <Text style={styles.cardPrice}>{monthly?.price ?? 'Not available'}</Text>
+                  <Text style={styles.cardPrice}>{monthly?.price ?? missingPrice}</Text>
                   <Text style={styles.cardPricePeriod}>/ month</Text>
                 </View>
                 <View style={styles.cardPriceRow}>
-                  <Text style={styles.cardPrice}>{annual?.price ?? 'Not available'}</Text>
+                  <Text style={styles.cardPrice}>{annual?.price ?? missingPrice}</Text>
                   <Text style={styles.cardPricePeriod}>/ year</Text>
                 </View>
               </View>
@@ -283,7 +286,7 @@ export default function SilverGoldPlans({
                   {period === 'month' ? 'Monthly' : 'Annual'}
                 </Text>
                 <Text style={styles.periodCaption}>
-                  {available ? (period === 'month' ? 'Billed every month' : 'Billed once a year') : 'Not available'}
+                  {available ? (period === 'month' ? 'Billed every month' : 'Billed once a year') : missingPrice}
                 </Text>
                 {period === 'year' && selectedSavings !== null ? (
                   <Text style={styles.periodSavings}>Save up to {selectedSavings.toFixed(1)}%</Text>
@@ -292,7 +295,12 @@ export default function SilverGoldPlans({
             );
           })}
         </View>
-        {selectedOption ? (
+        {loadingPrices ? (
+          <View style={styles.unavailableNotice} testID="plan-prices-loading" accessibilityLiveRegion="polite">
+            <ActivityIndicator accessibilityLabel="Loading Google Play prices" />
+            <Text style={styles.unavailableCopy}>Loading Google Play prices…</Text>
+          </View>
+        ) : selectedOption ? (
           <View style={styles.priceBlock} testID="selected-price">
             <Text style={styles.price}>{selectedOption.price}</Text>
             <Text style={styles.pricePeriod}>per {selectedPeriod === 'month' ? 'month' : 'year'}</Text>
@@ -320,7 +328,7 @@ export default function SilverGoldPlans({
         </View>
       ) : null}
 
-      {!canPurchase && !busy && !error ? (
+      {!loadingPrices && !canPurchase && !busy && !error ? (
         <Text style={styles.unavailableCopy} testID="purchase-unavailable">
           Purchasing is not available right now. You can restore a purchase or manage your plan below.
         </Text>
@@ -329,7 +337,7 @@ export default function SilverGoldPlans({
       <TouchableOpacity
         testID="purchase-plan"
         accessibilityRole="button"
-        accessibilityState={{ disabled: purchaseDisabled, busy }}
+        accessibilityState={{ disabled: purchaseDisabled, busy: busy || loadingPrices }}
         onPress={purchase}
         disabled={purchaseDisabled}
         style={[styles.purchaseButton, purchaseDisabled && styles.disabledButton]}
@@ -343,7 +351,7 @@ export default function SilverGoldPlans({
         ) : (
           <Text style={styles.purchaseText}>
             {selectedOption?.unavailableReason
-              || (selectedOption ? `Continue with ${PLAN_DETAILS[selectedTier].name}` : 'Plan unavailable')}
+              || (loadingPrices ? 'Loading prices…' : selectedOption ? `Continue with ${PLAN_DETAILS[selectedTier].name}` : 'Plan unavailable')}
           </Text>
         )}
       </TouchableOpacity>

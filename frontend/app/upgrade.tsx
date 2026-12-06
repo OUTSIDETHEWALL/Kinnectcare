@@ -177,7 +177,7 @@ export default function UpgradeScreen() {
           <Text style={styles.headerTitle}>Family plans</Text>
           <View style={{ width: 44 }} />
         </View>
-        <SilverGoldPlans options={tiers.options}
+        <SilverGoldPlans options={tiers.options} loadingPrices={tiers.loadingPrices}
           memberCount={tierStatus.member_count} memberLimit={tierStatus.member_limit}
           tier={tierStatus.tier} overCapacity={tierStatus.over_capacity}
           canPurchase={googleCheckout && (tierStatus.can_purchase || tierStatus.can_replace === true)} busy={tiers.busy}
