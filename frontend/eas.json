@@ -110,7 +110,7 @@
         "buildType": "app-bundle"
       },
       "env": {
-        "KINNSHIP_DIAGNOSTIC_BUILD": "84",
+        "KINNSHIP_DIAGNOSTIC_BUILD": "85",
         "EXPO_PUBLIC_GOOGLE_BILLING_ENABLED": "true",
         "EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED": "true",
         "EXPO_PUBLIC_REVENUECAT_ANDROID_API_KEY": "goog_BqDDgddnjqcmwwIybiVnXnABGIp",
