@@ -39,12 +39,30 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
 import httpx
 
 logger = logging.getLogger(__name__)
+
+class _GeocodingLogRedaction(logging.Filter):
+    """httpx logs successful request URLs at INFO, including query credentials."""
+    def filter(self, record):
+        message = record.getMessage()
+        redacted = re.sub(
+            r"https://maps\.googleapis\.com/maps/api/geocode/json[^\s\"'<>]*",
+            "[Google geocoding URL redacted]", message,
+        )
+        if redacted != message:
+            record.msg, record.args = redacted, ()
+        return True
+
+
+# Install before the first request; root logger filters do not filter descendants.
+for _transport_logger in ("httpx", "httpcore"):
+    logging.getLogger(_transport_logger).addFilter(_GeocodingLogRedaction())
 
 # ── Feature flag ──────────────────────────────────────────────────────────────
 # Set USE_BACKEND_GEOCODING=true in Railway environment variables to enable.
@@ -186,7 +204,8 @@ async def _call_google(lat: float, lon: float) -> Tuple[Optional[str], float]:
 
     except Exception as exc:
         elapsed_ms = (_time.monotonic() - t0) * 1000
-        logger.warning(f"geocoding: Google API exception: {exc!r}")
+        # HTTP errors can embed the complete URL/key and the requested location.
+        logger.warning("geocoding: Google API exception type=%s", type(exc).__name__)
         return None, elapsed_ms
 
 

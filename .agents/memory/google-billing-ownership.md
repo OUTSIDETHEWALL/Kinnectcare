@@ -3,6 +3,23 @@ name: Google billing ownership
 description: Owner-approved billing architecture and boundaries for RevenueCat adoption.
 ---
 
+## Billing diagnosis evidence boundaries
+
+Treat the Kinnship login and the phone's selected Google Play purchasing account
+as separate identities. Different email addresses are not proof of a tester
+mismatch. A successful RevenueCat offerings REST response proves catalog
+metadata, not native BillingClient product availability or localized prices.
+
+**Why:** A physical acceptance investigation initially confused app identity
+with Play identity; the actual Store account was already an enrolled tester.
+The correct named offering was served while native prices remained unavailable.
+
+**How to apply:** Confirm the actual Store identity before proposing tester-list
+changes. Separate backend identity/reconciliation failures from native store
+retrieval, and never change the current offering merely because named-offering
+metadata succeeds but phone prices fail. Persist only fixed diagnostic codes,
+never raw provider error payloads, purchaser identifiers or tokens.
+
 Use RevenueCat for Google Play subscriptions without migrating existing Stripe
 customers. Kinnship's backend remains authoritative for Family Plan access.
 Google purchases stay with the original Kinnship purchaser; restoration must not

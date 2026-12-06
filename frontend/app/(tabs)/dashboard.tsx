@@ -970,9 +970,9 @@ export default function Dashboard() {
               <Text style={styles.upgradeIcon}>⭐</Text>
             </View>
             <View style={styles.upgradeTextBlock}>
-              <Text style={styles.upgradeTitle} numberOfLines={2}>Upgrade to Family Plan</Text>
+              <Text style={styles.upgradeTitle} numberOfLines={2}>Explore Silver and Gold</Text>
               <Text style={styles.upgradeSub} numberOfLines={2}>
-                Add unlimited members for <Text style={styles.upgradePrice}>$11.99/mo</Text>
+                Silver: 3 people. Gold: 9 people. Owner included. See store pricing and availability.
               </Text>
               {typeof billing.members_remaining === 'number' && billing.member_limit !== null ? (
                 <Text style={styles.upgradeUsage} numberOfLines={1}>

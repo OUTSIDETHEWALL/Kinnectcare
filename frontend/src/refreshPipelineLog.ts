@@ -35,12 +35,19 @@ const MAX_ENTRIES = 60;
 // ---------------------------------------------------------------------------
 
 export type PipelineStage =
+  | 'billing'            // sanitized store/verification diagnostics; no identities
   | 'dashboard-load'     // dashboard load() was invoked
   | 'store-upsert-one'   // upsertOne() atomically wrote one member
   | 'store-upsert-many'  // upsertMany() wrote a batch from dashboard
   | 'store-fetch-all';   // fetchAll() wrote a batch via the store's own network call
 
 export type PipelineEntry = {
+  billing?: {
+    operation: 'identity' | 'offerings' | 'sdk';
+    outcome: string;
+    code?: number;
+    packages?: number;
+  };
   /** Global monotonic seq — strict cross-stream ordering for this session. */
   seq: number;
   /** Epoch ms. */

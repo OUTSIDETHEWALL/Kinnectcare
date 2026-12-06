@@ -90,6 +90,14 @@ async def run(db, family_ids, action, *, timeout=2.0, sos_priority=False):
                     return await priority.execute(lambda: _known_commit(session, callback))
                 return await _known_commit(session, callback)
     except TimeoutError as error:
+        # Fixed labels only: no family IDs, callback arguments or exception text.
+        # Billing status/identity can time out outside google.reconcile's catch.
+        caller = getattr(action, "__module__", "")
+        if caller in ("google_billing", "tier_billing_runtime"):
+            logging.getLogger(__name__).warning(
+                "billing_family_transaction_timeout caller=%s deadline_ms=%d",
+                caller, int(timeout * 1000),
+            )
         raise HTTPException(503, "Family operation timed out; check its status before retrying.") from error
 
 
