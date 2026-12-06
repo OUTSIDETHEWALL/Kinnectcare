@@ -277,19 +277,26 @@ export default function SilverGoldPlans({
                 onPress={() => setSelectedPeriod(period)}
                 style={[
                   styles.periodChoice,
-                  selected && styles.periodChoiceSelected,
+                  selected && (selectedTier === 'gold' ? styles.goldPeriodChoiceSelected : styles.periodChoiceSelected),
                   !available && styles.unavailableChoice,
                 ]}
                 activeOpacity={0.82}
               >
-                <Text style={[styles.periodTitle, selected && styles.periodTitleSelected]}>
+                <Text style={[
+                  styles.periodTitle,
+                  selected && styles.periodTitleSelected,
+                  selected && selectedTier === 'gold' && styles.goldPeriodTitleSelected,
+                ]}>
                   {period === 'month' ? 'Monthly' : 'Annual'}
                 </Text>
                 <Text style={styles.periodCaption}>
                   {available ? (period === 'month' ? 'Billed every month' : 'Billed once a year') : missingPrice}
                 </Text>
                 {period === 'year' && selectedSavings !== null ? (
-                  <Text style={styles.periodSavings}>Save up to {selectedSavings.toFixed(1)}%</Text>
+                  <Text style={[
+                    styles.periodSavings,
+                    selected && (selectedTier === 'gold' ? styles.goldPeriodSavingsSelected : styles.silverPeriodSavingsSelected),
+                  ]}>Save up to {selectedSavings.toFixed(1)}%</Text>
                 ) : null}
               </TouchableOpacity>
             );
@@ -340,16 +347,26 @@ export default function SilverGoldPlans({
         accessibilityState={{ disabled: purchaseDisabled, busy: busy || loadingPrices }}
         onPress={purchase}
         disabled={purchaseDisabled}
-        style={[styles.purchaseButton, purchaseDisabled && styles.disabledButton]}
+        style={[
+          styles.purchaseButton,
+          selectedTier === 'gold' && !purchaseDisabled && styles.goldPurchaseButton,
+          purchaseDisabled && styles.disabledButton,
+        ]}
         activeOpacity={0.84}
       >
         {busy ? (
           <>
-            <ActivityIndicator color={Colors.surface} />
-            <Text style={styles.purchaseText}>Please wait…</Text>
+            <ActivityIndicator color={selectedTier === 'gold' && !purchaseDisabled ? Colors.textPrimary : Colors.surface} />
+            <Text style={[
+              styles.purchaseText,
+              selectedTier === 'gold' && !purchaseDisabled && styles.goldPurchaseText,
+            ]}>Please wait…</Text>
           </>
         ) : (
-          <Text style={styles.purchaseText}>
+          <Text style={[
+            styles.purchaseText,
+            selectedTier === 'gold' && !purchaseDisabled && styles.goldPurchaseText,
+          ]}>
             {selectedOption?.unavailableReason
               || (loadingPrices ? 'Loading prices…' : selectedOption ? `Continue with ${PLAN_DETAILS[selectedTier].name}` : 'Plan unavailable')}
           </Text>
@@ -429,11 +446,15 @@ const styles = StyleSheet.create({
   periodChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
   periodChoice: { flexGrow: 1, flexBasis: 130, borderRadius: 11, borderWidth: 1.5, borderColor: Colors.border, padding: 12, minHeight: 66, justifyContent: 'center' },
   periodChoiceSelected: { borderColor: Colors.primary, backgroundColor: Colors.tertiary },
+  goldPeriodChoiceSelected: { borderColor: '#947B26', backgroundColor: '#FFF5CF', borderWidth: 2 },
   unavailableChoice: { opacity: 0.55 },
   periodTitle: { color: Colors.textPrimary, fontSize: 15, fontWeight: '800' },
   periodTitleSelected: { color: Colors.primary },
+  goldPeriodTitleSelected: { color: Colors.textPrimary },
   periodCaption: { color: Colors.textSecondary, fontSize: 11, lineHeight: 15, marginTop: 3 },
-  periodSavings: { color: Colors.primary, fontSize: 12, lineHeight: 16, fontWeight: '900', marginTop: 2 },
+  periodSavings: { color: Colors.textSecondary, fontSize: 12, lineHeight: 16, fontWeight: '900', marginTop: 2 },
+  silverPeriodSavingsSelected: { color: Colors.primary },
+  goldPeriodSavingsSelected: { color: Colors.textPrimary },
   priceBlock: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', marginTop: 17 },
   price: { color: Colors.primary, fontSize: 28, lineHeight: 34, fontWeight: '900' },
   pricePeriod: { color: Colors.textSecondary, fontSize: 14, marginLeft: 6 },
@@ -446,8 +467,10 @@ const styles = StyleSheet.create({
   errorCopy: { color: Colors.textPrimary, fontSize: 13, lineHeight: 19, marginTop: 5 },
   errorHint: { color: Colors.textSecondary, fontSize: 12, lineHeight: 17, marginTop: 5 },
   purchaseButton: { minHeight: 54, borderRadius: 14, marginTop: 18, backgroundColor: Colors.primary, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
+  goldPurchaseButton: { backgroundColor: '#FFF5CF', borderWidth: 1.5, borderColor: '#947B26' },
   disabledButton: { backgroundColor: Colors.textTertiary },
   purchaseText: { color: Colors.surface, fontSize: 16, fontWeight: '900' },
+  goldPurchaseText: { color: Colors.textPrimary },
   secondaryActions: { flexDirection: 'row', gap: 10, marginTop: 11 },
   secondaryButton: { flex: 1, minHeight: 48, borderRadius: 12, borderWidth: 1.5, borderColor: Colors.primary, backgroundColor: Colors.surface, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
   secondaryText: { color: Colors.primary, fontSize: 13, fontWeight: '800', textAlign: 'center' },
