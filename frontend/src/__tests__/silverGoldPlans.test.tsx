@@ -47,6 +47,29 @@ function press(tree: ReturnType<typeof TestRenderer.create>, testID: string) {
   act(() => element.props.onPress());
 }
 
+test('pending store prices show loading rather than unavailable and cannot start a purchase', () => {
+  const value = props({ options: [], loadingPrices: true });
+  const tree = mount(value);
+  expect(tree.root.findByProps({ testID: 'plan-prices-loading' })).toBeTruthy();
+  expect(tree.root.findAllByProps({ testID: 'price-unavailable' })).toHaveLength(0);
+  expect(JSON.stringify(tree.toJSON())).not.toContain('Not available');
+  expect(tree.root.findByProps({ testID: 'purchase-plan' }).props.disabled).toBe(true);
+  press(tree, 'purchase-plan');
+  expect(value.onPurchase).not.toHaveBeenCalled();
+  act(() => tree.update(<SilverGoldPlans {...value} options={options} loadingPrices={false} />));
+  expect(tree.root.findAllByProps({ testID: 'plan-prices-loading' })).toHaveLength(0);
+  expect(tree.root.findByProps({ testID: 'purchase-plan' }).props.disabled).toBe(false);
+  act(() => tree.unmount());
+});
+
+test('a price reload cannot purchase a previously displayed option', () => {
+  const value = props({ loadingPrices: true });
+  const tree = mount(value);
+  press(tree, 'purchase-plan');
+  expect(value.onPurchase).not.toHaveBeenCalled();
+  act(() => tree.unmount());
+});
+
 test.each(['courtesy', 'sos_only', 'restricted', 'verification_pending'])(
   'shows truthful %s coverage and preserves recovery instructions', stage => {
     const tree = mount(props({ billingAccess: {

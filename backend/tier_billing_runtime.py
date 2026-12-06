@@ -286,7 +286,16 @@ async def status(db, user_id, *, persist=False, refresh_expired=True):
             "protected_access": ["account_management", "billing_recovery", "existing_records", "active_sos"],
         }
         return payload, result["sponsor_id"], result["needs_verification"]
-    result = await fw.run(db, [gid], action)
+    if persist:
+        # Grandfather awards and every other mutation retain the family fence.
+        result = await fw.run(db, [gid], action)
+    else:
+        # Status is advisory, read-only data. A write to family_write_epoch here
+        # serializes polling with other status requests and real family/SOS
+        # changes. Keep fresh authorization and all reads in the existing
+        # bounded snapshot transaction; purchase/membership writes stay fenced.
+        import billing_read_snapshot
+        result = await billing_read_snapshot.run(db, [gid], action)
     if result is None:
         return None
     payload, sponsor_id, needs_verification = result
