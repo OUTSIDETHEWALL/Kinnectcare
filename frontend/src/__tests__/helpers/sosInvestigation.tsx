@@ -109,6 +109,7 @@ export function setupSosInvestigation({ realMap = false, root = false } = {}) {
   }));
   jest.doMock('react-native-safe-area-context', () => ({
     SafeAreaView: 'SafeAreaView', SafeAreaProvider: ({ children }: any) => children,
+    useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
   }));
   h.webview = { injectJavaScript: jest.fn() };
   jest.doMock('react-native-webview', () => ({

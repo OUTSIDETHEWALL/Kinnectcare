@@ -28,7 +28,7 @@ class RepairHarness(CheckinHarness):
         self.repair_filters = []
         self.repair_results = []
 
-    def find_candidates(self, query, projection):
+    def find_candidates(self, query, projection, **kwargs):
         assert query["location_sharing_enabled"] is False
         docs = []
         if self.member.get("location_sharing_enabled") is False and self.member.get("user_id"):
@@ -53,7 +53,7 @@ class RepairHarness(CheckinHarness):
             await self.release.wait()
         return snapshot
 
-    async def update_member(self, query, mutation):
+    async def update_member(self, query, mutation, **kwargs):
         if mutation.get("$set", {}).get("location_sharing_enabled") is True:
             self.repair_filters.append(copy.deepcopy(query))
             if self.pause_at == "write":

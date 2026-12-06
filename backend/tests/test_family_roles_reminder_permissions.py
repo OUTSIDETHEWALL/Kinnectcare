@@ -17,51 +17,31 @@ os.environ.setdefault("DB_NAME", "family_roles_permission_tests")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import server  # noqa: E402
+from test_email_links import (
+    Collection as TransactionCollection, Database as TransactionDatabase,
+    matches as _matches,
+)
 
 
-def _matches(document, query):
-    return all(document.get(key) == value for key, value in query.items())
-
-
-class Collection:
+class Collection(TransactionCollection):
     def __init__(self, rows=()):
+        super().__init__()
         self.rows = [dict(row) for row in rows]
 
-    async def find_one(self, query, projection=None):
-        for row in self.rows:
-            if _matches(row, query):
-                return dict(row)
-        return None
-
-    async def insert_one(self, row):
-        self.rows.append(dict(row))
-        return SimpleNamespace(inserted_id=row.get("id"))
-
-    async def update_one(self, query, update):
-        for row in self.rows:
-            if _matches(row, query):
-                row.update(update.get("$set", {}))
-                return SimpleNamespace(matched_count=1, modified_count=1)
-        return SimpleNamespace(matched_count=0, modified_count=0)
-
-    async def delete_one(self, query):
-        for index, row in enumerate(self.rows):
-            if _matches(row, query):
-                self.rows.pop(index)
-                return SimpleNamespace(deleted_count=1)
-        return SimpleNamespace(deleted_count=0)
-
-    async def delete_many(self, query):
+    async def delete_many(self, query, **kwargs):
         before = len(self.rows)
         self.rows = [row for row in self.rows if not _matches(row, query)]
         return SimpleNamespace(deleted_count=before - len(self.rows))
 
-    async def count_documents(self, query):
-        return sum(_matches(row, query) for row in self.rows)
-
-
-class Database:
+class Database(TransactionDatabase):
     def __init__(self):
+        super().__init__()
+        self.users = Collection([
+            {"id": "owner", "family_group_id": "family-a", "family_group_role": "member"},
+            {"id": "member", "family_group_id": "family-a", "family_group_role": "owner"},
+            {"id": "outside", "family_group_id": "family-b", "family_group_role": "member"},
+            {"id": "outside-owner", "family_group_id": "family-b", "family_group_role": "owner"},
+        ])
         self.family_groups = Collection([
             {"id": "family-a", "owner_user_id": "owner"},
             {"id": "family-b", "owner_user_id": "outside-owner"},
@@ -100,8 +80,13 @@ class Database:
         self.medication_logs = Collection()
         self.med_notifications = Collection()
 
+        self.collections.update({
+            name: value for name, value in vars(self).items()
+            if isinstance(value, TransactionCollection)
+        })
+
     def __getitem__(self, name):
-        return getattr(self, name)
+        return self.collections.setdefault(name, Collection())
 
 
 @pytest.fixture

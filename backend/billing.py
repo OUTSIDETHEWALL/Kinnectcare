@@ -175,8 +175,11 @@ async def group_is_paid(db, family_group_id: Optional[str]) -> bool:
     cursor = db.users.find(
         {"family_group_id": family_group_id, "$or": [
             {"subscription.plan": "family_plan"}, {"google_subscription.verified": True},
+            {"google_subscriptions_v1.production.verified": True},
+            {"google_subscriptions_v1.sandbox.verified": True},
         ]},
-        {"_id": 0, "id": 1, "family_group_id": 1, "subscription": 1, "google_subscription": 1},
+        {"_id": 0, "id": 1, "family_group_id": 1, "subscription": 1, "google_subscription": 1,
+         "google_subscriptions_v1": 1, "google_billing_state_v1": 1},
     )
     candidates = [d async for d in cursor]
     # A valid Stripe or Google grant avoids all provider waits for this family.
@@ -599,7 +602,7 @@ async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_
     # for Google purchasers. Family beneficiaries cannot manage another payer.
     stripe_owned = bool(sub.get("stripe_subscription_id"))
     stripe_eligible = sub.get("plan") == "family_plan" and sub.get("status") in ("active", "trialing", "past_due")
-    google_sub = user_doc.get("google_subscription") or {}
+    google_sub = google_billing.environments.management_subscription(user_doc)
     google_owned = google_billing.owns_purchase(user_doc)
     payload["google_billing"] = google_billing.controls(user_doc)
     payload["billing_providers"] = (
@@ -617,4 +620,37 @@ async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_
             paid_plan=None, manage_url="https://play.google.com/store/account/subscriptions",
             plan_label="Annual Plan" if google_sub.get("interval") == "year" else "Monthly Plan",
         )
+    import tier_billing_runtime as tiers
+    tier_status = await tiers.status(db, user_doc["id"])
+    if tier_status is not None:
+        payload["silver_gold"] = tier_status
+        limit = tier_status["member_limit"]
+        payload.update(
+            member_limit=limit, member_count=tier_status["member_count"],
+            members_remaining=None if limit is None else max(0, limit - tier_status["member_count"]),
+        )
+        if tier_status["owns_subscription"] and not stripe_owned:
+            payload.update(billing_provider="google_play", is_billing_owner=True,
+                           manage_url="https://play.google.com/store/account/subscriptions")
+            payload["billing_providers"] = ["google_play"]
+        application_only = (
+            tier_status["financial_state"] in ("courtesy", "verification_pending")
+            and tier_status.get("billing_access", {}).get("full_access") is True
+        )
+        if tier_status["financial_state"] in ("verified_paid", "provider_grace") or application_only:
+            payload.update(
+                plan="family_plan", plan_label=tier_status["tier"].removeprefix("courtesy_").title(),
+                interval=tier_status["interval"],
+                status="in_grace_period" if tier_status["financial_state"] == "provider_grace" else "active",
+                billing_provider="google_play", current_period_end=tier_status["current_period_end"]
+                or tier_status["paid_through"],
+                cancel_at_period_end=tier_status["cancel_at_period_end"],
+                manage_url="https://play.google.com/store/account/subscriptions",
+                is_billing_owner=tier_status["is_sponsor"],
+            )
+            if application_only:
+                # Build 83 reads this as application access. The financial
+                # state/paid dates remain separate; no provider grant is forged.
+                payload["application_access_only"] = True
+                payload["application_access_stage"] = tier_status["financial_state"]
     return payload

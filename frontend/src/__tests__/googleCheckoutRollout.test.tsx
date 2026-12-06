@@ -1,12 +1,22 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 
+type RenderedNode = {
+  props: { children?: unknown; testID?: string; style?: { marginTop?: number; fontSize?: number } };
+};
+
 const mockStatus = jest.fn();
 const mockCheckout = jest.fn();
 const mockPurchase = jest.fn();
 const mockRestore = jest.fn();
 const mockBrowser = jest.fn();
 const mockManagementPost = jest.fn();
+const mockTierPurchase = jest.fn();
+const mockTier = {
+  options: [{id: 'silver_month', tier: 'silver', period: 'month', price: 'localized Silver price'}],
+  busy: false, error: null,
+  purchase: mockTierPurchase, restore: jest.fn(),
+};
 const mockGoogle = {
   enabled: true, error: null as string | null, plans: {
     month: { product: { priceString: 'store monthly' } },
@@ -22,10 +32,13 @@ jest.mock('../api', () => ({
   },
 }));
 jest.mock('../useGoogleBilling', () => ({ useGoogleBilling: () => mockGoogle }));
+jest.mock('../useTierBilling', () => ({ useTierBilling: () => mockTier }));
+jest.mock('../AuthContext', () => ({ useAuth: () => ({ user: { id: 'synthetic-user' } }) }));
 jest.mock('react-native', () => ({
   Platform: { OS: 'android' }, NativeModules: { RNPurchases: { setupPurchases: jest.fn() } },
   View: 'View', Text: 'Text', Image: 'Image', ScrollView: 'ScrollView', TouchableOpacity: 'TouchableOpacity',
   ActivityIndicator: 'Spinner', StyleSheet: { create: (x: any) => x },
+  useWindowDimensions: () => ({ width: 420, height: 900, fontScale: 1, scale: 1 }),
   Linking: { openURL: jest.fn() }, Alert: { alert: jest.fn() },
 }));
 jest.mock('expo-router', () => ({
@@ -61,19 +74,95 @@ afterEach(async () => {
 });
 async function mount() { await act(async () => { tree = TestRenderer.create(<Upgrade />); }); }
 
+test('explicit tier rollout renders store prices and routes checkout only to the tier purchase action', async () => {
+  const state = {available: true, tier: 'grandfathered', member_count: 2, member_limit: 2,
+    over_capacity: false, can_purchase: true, paid_through: null, cancel_at_period_end: false};
+  mockStatus.mockResolvedValue({plan: 'free', google_billing: {purchases_enabled: true}, silver_gold: state});
+  mockTierPurchase.mockResolvedValue({plan:'family_plan', google_billing: {purchases_enabled: true}, silver_gold:{
+    ...state, can_purchase: false, tier:'silver', member_limit:3, financial_state:'verified_paid',
+  }});
+  await mount();
+  expect(tree.root.findByProps({testID:'silver-gold-plans'})).toBeTruthy();
+  expect(tree.root.findAllByProps({testID:'upgrade-cta-annual'})).toHaveLength(0);
+  expect(JSON.stringify(tree.toJSON())).toContain('localized Silver price');
+  await act(async () => { tree.root.findByProps({testID:'purchase-plan'}).props.onPress(); });
+  expect(mockTierPurchase).toHaveBeenCalledWith('silver_month');
+  expect(mockPurchase).not.toHaveBeenCalled();
+  expect(mockCheckout).not.toHaveBeenCalled();
+  expect(tree.root.findByProps({testID:'purchase-plan'}).props.disabled).toBe(true);
+});
+
+test('tier replacement stays disabled when the client purchase switch is off', async () => {
+  process.env.EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED = 'false';
+  mockStatus.mockResolvedValue({
+    plan:'family_plan', google_billing:{purchases_enabled:true},
+    silver_gold:{available:true,tier:'silver',member_count:2,member_limit:3,
+      can_purchase:false,can_replace:true},
+  });
+  await mount();
+  expect(tree.root.findByProps({testID:'purchase-plan'}).props.disabled).toBe(true);
+  await act(async () => { tree.root.findByProps({testID:'purchase-plan'}).props.onPress(); });
+  expect(mockTierPurchase).not.toHaveBeenCalled();
+  expect(mockPurchase).not.toHaveBeenCalled();
+  expect(mockCheckout).not.toHaveBeenCalled();
+});
+
+test('tier management shows the actual plan and zero allowance without claiming unlimited access', async () => {
+  mockStatus.mockResolvedValue({plan:'free', member_count:1, member_limit:0,
+    silver_gold:{available:true,tier:'unsubscribed',member_limit:0}});
+  await act(async () => { tree = TestRenderer.create(<Manage />); });
+  const text = JSON.stringify(tree.toJSON());
+  expect(text).toContain('No paid subscription');
+  expect(text).toContain(' / 0');
+  expect(text).not.toContain('(unlimited)');
+});
+
+test('tier review state preserves management and shows an explicit review message instead of enabling checkout', async () => {
+  mockStatus.mockResolvedValue({plan:'free', silver_gold:{
+    available:true,tier:'review_required',member_count:2,member_limit:2,
+    over_capacity:false,can_purchase:false,requires_review:true,
+  }});
+  await mount();
+  expect(JSON.stringify(tree.toJSON())).toContain('Billing ownership or account eligibility needs review');
+  expect(tree.root.findByProps({testID:'purchase-plan'}).props.disabled).toBe(true);
+  expect(tree.root.findByProps({testID:'manage-plan'})).toBeTruthy();
+});
+
 test.each(['integration', 'client-purchase', 'server-purchase'])(
-  '%s disabled preserves the existing Android Stripe checkout end to end', async flag => {
+  '%s disabled cannot restore Android Stripe offers or checkout', async flag => {
     if (flag === 'integration') process.env.EXPO_PUBLIC_GOOGLE_BILLING_ENABLED = 'false';
     if (flag === 'client-purchase') process.env.EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED = 'false';
     if (flag === 'server-purchase') mockStatus.mockResolvedValue({ plan: 'free', google_billing: { purchases_enabled: false } });
     await mount();
-    const button = tree.root.findByProps({ testID: 'upgrade-cta-annual' });
-    await act(async () => { await button.props.onPress(); });
-    expect(mockCheckout).toHaveBeenCalledWith('kinnship://upgrade', 'year');
-    expect(mockBrowser).toHaveBeenCalledWith('https://checkout.example.test/session', 'kinnship://upgrade');
+    expect(tree.root.findAllByProps({ testID: 'upgrade-cta-annual' })).toHaveLength(0);
+    expect(tree.root.findAllByProps({ testID: 'upgrade-cta-monthly' })).toHaveLength(0);
+    expect(tree.root.findAllByProps({ testID: 'android-stripe-retired' })).toHaveLength(1);
+    expect(mockCheckout).not.toHaveBeenCalled();
+    expect(mockBrowser).not.toHaveBeenCalled();
     expect(mockPurchase).not.toHaveBeenCalled();
   },
 );
+
+test('failed plan loading does not advertise fallback prices or Stripe checkout', async () => {
+  mockStatus.mockRejectedValueOnce(new Error('Network disconnected'));
+  await mount();
+  expect(tree.root.findAllByProps({ testID: 'upgrade-load-error' })).toHaveLength(1);
+  expect(tree.root.findAllByProps({ testID: 'android-stripe-retired' })).toHaveLength(1);
+  const text = JSON.stringify(tree.toJSON());
+  expect(text).not.toContain('$11.99');
+  expect(text).not.toContain('$99.99');
+  expect(text).not.toContain('Powered by Stripe');
+  expect(mockCheckout).not.toHaveBeenCalled();
+  expect(mockBrowser).not.toHaveBeenCalled();
+});
+
+test('unpaid non-eligible Android management has no legacy purchase prompt', async () => {
+  mockStatus.mockResolvedValue({ plan: 'free', google_billing: { purchases_enabled: false } });
+  await act(async () => { tree = TestRenderer.create(<Manage />); });
+  expect(tree.root.findAllByProps({ testID: 'subscription-upgrade-cta' })).toHaveLength(0);
+  expect(tree.root.findAllByProps({ testID: 'subscription-purchases-unavailable' })).toHaveLength(1);
+  expect(mockCheckout).not.toHaveBeenCalled();
+});
 
 test('explicit two-sided Google rollout uses store purchase and never Stripe', async () => {
   await mount();
@@ -115,7 +204,7 @@ test.each([null, ''])('ready Google checkout does not reserve an empty notice ab
   mockGoogle.error = error;
   await mount();
   const footers = tree.root.findAllByType('Text' as any)
-    .filter(node => node.props.style?.marginTop === 24 && node.props.style?.fontSize === 12);
+    .filter((node: RenderedNode) => node.props.style?.marginTop === 24 && node.props.style?.fontSize === 12);
   // Only the actual billing disclosure remains; no blank footer adds a 24px gap.
   expect(footers).toHaveLength(1);
   expect(footers[0].props.children).toContain('billed by Google Play');
@@ -125,11 +214,11 @@ test('real Google errors remain visible above accessible annual and monthly opti
   mockGoogle.error = 'Could not load Google Play products.';
   await mount();
   expect(tree.root.findAllByType('Text' as any).some(
-    node => node.props.children === 'Could not load Google Play products.',
+    (node: RenderedNode) => node.props.children === 'Could not load Google Play products.',
   )).toBe(true);
   const options = tree.root.findAllByType('View' as any)
-    .filter(node => /^upgrade-google-(year|month)$/.test(node.props.testID || ''));
-  expect(options.map(node => node.props.testID)).toEqual(['upgrade-google-year', 'upgrade-google-month']);
+    .filter((node: RenderedNode) => /^upgrade-google-(year|month)$/.test(node.props.testID || ''));
+  expect(options.map((node: RenderedNode) => node.props.testID)).toEqual(['upgrade-google-year', 'upgrade-google-month']);
   expect(tree.root.findAllByType('ScrollView' as any)).toHaveLength(1);
 });
 
@@ -137,7 +226,7 @@ test('the existing unavailable message is retained without altering rollout gati
   mockGoogle.enabled = false;
   await mount();
   expect(tree.root.findAllByType('Text' as any).some(
-    node => node.props.children === 'Google Play subscriptions are not available in this version yet.',
+    (node: RenderedNode) => node.props.children === 'Google Play subscriptions are not available in this version yet.',
   )).toBe(true);
   expect(mockPurchase).not.toHaveBeenCalled();
 });
@@ -150,7 +239,7 @@ test('presentation keeps text scaling enabled and does not truncate text to shri
     expect(node.props.numberOfLines).toBeUndefined();
   }
   for (const id of ['upgrade-google-year', 'upgrade-google-month']) {
-    const option = tree.root.findAllByType('View' as any).find(node => node.props.testID === id)!;
+    const option = tree.root.findAllByType('View' as any).find((node: RenderedNode) => node.props.testID === id)!;
     const style = Object.assign({}, ...option.props.style.filter(Boolean));
     expect(style.height).toBeUndefined();
     expect(style.overflow).not.toBe('hidden');

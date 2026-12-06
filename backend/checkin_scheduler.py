@@ -132,6 +132,9 @@ async def update_settings(db, member_id, current, payload, now):
 
 
 async def context(tx, member_id, gid, now):
+    import billing_expiration
+    if not await billing_expiration.ordinary_allowed(tx, gid, at=now):
+        return None
     member = await tx.members.find_one({"id": member_id, "family_group_id": gid})
     if not member:
         return None
@@ -145,6 +148,8 @@ async def context(tx, member_id, gid, now):
             return None
     window = candidate(member, patient, now)
     if not window:
+        return None
+    if not await billing_expiration.occurrence_allowed(tx, gid, window["start"], at=now):
         return None
     # Any saved completion since the start suppresses a now-obsolete warning,
     # preserving the existing behavior for late completion as well as on-time.
@@ -261,6 +266,14 @@ async def deliver_one(db, row, *, now, send, quiet):
         "type": "missed_checkin", "member_id": row["member_id"], "alert_id": row["alert_id"],
         "_source_tag": "family:missed_checkin",
     }
+    import billing_expiration
+    data = await billing_expiration.prepare_push(db, gid, data)
+    if data is None:
+        await db.checkin_deliveries.update_one(
+            {"_id": row["_id"], "state": "sending", "attempt_id": attempt_id},
+            {"$set": {"state": "suppressed", "completed_at": now}},
+        )
+        return
     try:
         async with asyncio.timeout(SEND_TIMEOUT_SECONDS):
             import deletion_delivery as dd

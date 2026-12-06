@@ -12,25 +12,34 @@ class EmptyBody(BaseModel):
 
 def router(db, get_current_user):
     routes = APIRouter()
+    import tier_billing_routes
+    routes.include_router(tier_billing_routes.router(db, get_current_user))
 
     @routes.post("/billing/google/identity")
     async def get_identity(payload: EmptyBody, current=Depends(get_current_user)):
-        config = google.settings()
         fresh = await db.users.find_one({"id": current["id"]})
         if not fresh:
             raise HTTPException(401, "Account unavailable")
+        config = google.settings(user=fresh)
         if not google.allowed_account(fresh, config["environment"]):
             raise HTTPException(403, "Sandbox billing is restricted to approved test accounts and families")
         # Renewal/restoration must remain available; only purchase is blocked.
         app_user_id = await google.identity(db, current["id"])
         paid = await billing.get_member_limit_for_group(db, fresh) == float("inf")
         purchase_available = google.purchases_enabled(fresh)
+        import tier_billing_runtime as tiers
+        tier_status = await tiers.status(db, current["id"])
+        purchase_available = purchase_available or bool(
+            tier_status and (tier_status["can_purchase"] or tier_status["can_replace"])
+        )
         return {
             "user_id": current["id"], "app_user_id": app_user_id,
-            "can_purchase": purchase_available and not paid,
+            "can_purchase": purchase_available and not paid and tier_status is None,
             "purchases_enabled": purchase_available,
+            "billing_environment": config["environment"],
             "products": {"month": config["GOOGLE_MONTHLY_PRODUCT"],
                          "year": config["GOOGLE_ANNUAL_PRODUCT"]},
+            **({"silver_gold": tier_status} if tier_status is not None else {}),
         }
 
     @routes.post("/billing/google/reconcile")

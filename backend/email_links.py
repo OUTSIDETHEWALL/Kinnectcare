@@ -128,6 +128,10 @@ async def join_verified(db, user, inv, target, *, family_code=None):
             inv, target = await invitation(db, inv["token"], accepted_user=user["id"])
     if inv and user["email"].strip().lower() != inv["invitee_email"].strip().lower():
         raise HTTPException(403, "This invitation is for a different email address. Sign in with the invited email.")
+    import tier_billing_runtime as tiers
+    if tiers.enabled():
+        await fw.acquire(db, [target["id"]])
+    capacity_before = await tiers.begin_growth(db, target["id"])
     old_gid = user.get("family_group_id")
     if inv and inv.get("status") == "accepted" and old_gid != target["id"]:
         raise HTTPException(409, "This invitation was already accepted and your family has since changed. Ask for a new invitation.")
@@ -188,6 +192,7 @@ async def join_verified(db, user, inv, target, *, family_code=None):
                 break
         else:
             await db.family_groups.delete_one({"id": old_gid})
+    await tiers.finish_growth(db, target["id"], capacity_before)
     return user
 
 
@@ -204,8 +209,12 @@ async def join_family_code(db, user_id, code, *, new_user=None, link_by_name=Fal
         owner = await tx.users.find_one({"id": target["owner_user_id"]}) if target else None
         if not owner or owner.get("family_group_id") != target["id"]:
             raise HTTPException(410, "This family code is no longer available.")
+        import tier_billing_runtime as tiers
+        capacity_before = await tiers.begin_growth(tx, target["id"])
         if user is None:
             user = dict(new_user)
+            from tier_public_activation import registration_stamp
+            await registration_stamp(tx, user)
             await tx.users.insert_one(user)
             # Preserve retained OTP's unique-name linkage, but make it part of
             # the same transaction, after destination admission and validation.
@@ -222,6 +231,7 @@ async def join_family_code(db, user_id, code, *, new_user=None, link_by_name=Fal
                     if result.matched_count != 1:
                         raise HTTPException(409, "The invited member changed; try again.")
         await join_verified(tx, user, None, target, family_code=code)
+        await tiers.finish_growth(tx, target["id"], capacity_before)
         return user, target
     return await fw.run(db, [], action, timeout=fw.FAMILY_TRANSFER_TIMEOUT_SECONDS, sos_priority=True)
 
@@ -250,10 +260,21 @@ async def accept_legacy_invitation(db, token, *, user_id=None, new_user=None):
         if not user:
             if new_user is None:
                 raise HTTPException(401, "Please sign in again.")
+            import tier_billing_runtime as tiers
+            capacity_before = None
+            if tiers.enabled():
+                await fw.acquire(tx, [target["id"]])
+                capacity_before = await tiers.begin_growth(tx, target["id"])
             user = dict(new_user)
+            from tier_public_activation import registration_stamp
+            await registration_stamp(tx, user)
             await tx.users.insert_one(user)
+        else:
+            capacity_before = None
         already_member = user.get("family_group_id") == target["id"]
         await join_verified(tx, user, inv, target)
+        if capacity_before is not None:
+            await tiers.finish_growth(tx, target["id"], capacity_before)
         return {"user": user, "group": target, "invitation": inv,
                 "already_member": already_member}
 
@@ -433,6 +454,8 @@ def build_router(db, get_current_user, send_email, make_token, public_user):
                 user = {"_id": account_key(rec["email"]), "id": str(uuid.uuid4()), "email": rec["email"], "full_name": name,
                         "location_sharing_enabled": False,
                         "timezone": tz, "push_tokens": [], "created_at": datetime.now(timezone.utc)}
+                from tier_public_activation import registration_stamp
+                await registration_stamp(tx, user)
                 await tx.users.insert_one(user)
                 if inv:
                     await join_verified(tx, user, inv, target)

@@ -12,6 +12,9 @@ from test_location_consent_write_race import Harness, matches, run, server
 class CheckinHarness(Harness):
     def __init__(self):
         super().__init__()
+        self.user.update(self.current)
+        self.family_record = {"id": "family", "family_write_epoch": 0}
+        self.db.family_groups.update_one = AsyncMock(side_effect=self.fence_family)
         self.member["location_name"] = "Old place"
         self.checkins = {}
         self.requests = {}
@@ -23,7 +26,14 @@ class CheckinHarness(Harness):
         self.push = AsyncMock()
         self.delivery = AsyncMock()
 
-    async def insert_checkin(self, doc):
+    async def fence_family(self, query, mutation, **options):
+        assert mutation == {"$inc": {"family_write_epoch": 1}}
+        accepted = matches(self.family_record, query)
+        if accepted:
+            self.family_record["family_write_epoch"] += 1
+        return SimpleNamespace(matched_count=int(accepted), modified_count=int(accepted))
+
+    async def insert_checkin(self, doc, **options):
         key = doc.get("_id", doc["id"])
         if key in self.checkins:
             raise RuntimeError("duplicate canonical receipt")
@@ -105,6 +115,23 @@ def test_sharing_already_off_keeps_successful_checkin_location_free(h, kind):
         assert h.member["location_name"] == before["location_name"]
         assert h.member["location_consent_generation"] == before["location_consent_generation"]
         assert not h.publication_filters
+        h.assert_receipts_location_free(receipt)
+    run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["daily", "welfare", "adapter"])
+def test_optional_gps_billing_unavailable_does_not_break_acknowledgment(h, kind, monkeypatch):
+    import billing_expiration
+    from fastapi import HTTPException
+    monkeypatch.setattr(billing_expiration, "ordinary_allowed", AsyncMock(
+        side_effect=HTTPException(503, "Billing verification unavailable"),
+    ))
+    async def scenario():
+        before = copy.deepcopy(h.member)
+        receipt = await h.submit(kind)
+        assert h.member["latitude"] == before["latitude"]
+        assert h.member["longitude"] == before["longitude"]
+        assert h.member["coordinate_captured_at"] == before["coordinate_captured_at"]
         h.assert_receipts_location_free(receipt)
     run(scenario())
 

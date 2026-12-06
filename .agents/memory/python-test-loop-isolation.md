@@ -34,3 +34,18 @@ new test batch, not merely inside selected test fixtures. Inspect each added
 suite's setup first: historical SOS HTTP suites can submit real requests using
 embedded credentials even when their names look like offline regressions.
 An unauthorized response is an incident to disclose, not valid test evidence.
+
+## Repairing obsolete safety fixtures
+
+Repair permission-test fixtures at the storage/session boundary, not by bypassing
+the application's transaction or fresh-authorization helpers. Supply authoritative
+account/family records and preserve the original safety assertions.
+
+**Why:** Older fixtures could fail before their intended assertions because they
+modeled members but not current accounts, or lacked rollback-capable sessions.
+An earlier authorization guard can also require moving failure injection to the
+actual conditional write the test intends to exercise.
+
+**How to apply:** Reuse the existing offline transaction adapter for logical
+assertions, explicitly model the failed write, and keep real-Mongo conflict/race
+coverage separate. A transaction fake is not evidence of database isolation.

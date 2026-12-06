@@ -11,6 +11,7 @@ import {
   replayPendingMedicationAcknowledgments,
 } from './medicationAcknowledgment';
 import { handleSilentLocationRecoveryPush } from './locationRecoveryPush';
+import { billingCoverageAllows } from './billingCoverage';
 
 // Hardcoded fallback in case Constants.expoConfig is unavailable (this happens
 // in some standalone build configurations). Keep in sync with app.json →
@@ -690,7 +691,7 @@ export async function rePresentSticky(n: Notifications.Notification) {
   const content = n.request.content;
   const data: any = content.data || {};
   const t = data.type;
-  if (!t || !shouldRePresentLocally(data)) return;
+  if (!t || !shouldRePresentLocally(data) || !billingCoverageAllows(data)) return;
   // Medication and routine pushes intentionally return above. Android has
   // already presented those remote notifications; dismissing and scheduling
   // another one here would create a second presentation path.
@@ -1261,6 +1262,7 @@ export function useNotificationListeners(onAlert?: (data: any) => void) {
       }
       if (actionId === 'SNOOZE_10') {
         markNotificationConsumed(reqId);
+        if (!billingCoverageAllows(data, Date.now(), 600_000)) return;
         const snoozeId = snoozeNotificationId(data, reqId);
         try {
           await Notifications.scheduleNotificationAsync({

@@ -56,3 +56,4 @@
 - [Google billing ownership](google-billing-ownership.md) — approved RevenueCat approach preserves separate Stripe billing and backend-owned family access; activation and release remain separate approvals.
 - [Location delivery order](location-delivery-order.md) — deploy history retention before freshness-first clients; delivery acceptance does not close cold-background motion detection.
 - [SOS history location policy](sos-history-location-policy.md) — owner-approved 60-second pre-SOS window; retain real timestamps and label Last known location; never backfill resolved incidents.
+- [Silver and Gold billing](silver-gold-billing-policy.md) — confirmed store-only tiers, 14-day trials, CHRIS30 investigation and permanent pre-activation free-two-member eligibility.

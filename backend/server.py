@@ -803,6 +803,8 @@ async def get_current_user(
     user = await get_authenticated_user(request, creds)
     # Ensure user has a family_group_id (lazy-creates for legacy users)
     await fg.ensure_family_group(db, user)
+    import billing_expiration
+    await billing_expiration.authorize_request(db, user, request)
     # Presence middleware deliberately reads this only after the dependency
     # has fully authenticated the request and its family setup has succeeded.
     request.state.current_user = user
@@ -962,7 +964,7 @@ async def push_to_user(user_id: str, title: str, body: str, data: dict) -> int:
     """
     user = await db.users.find_one(
         {"id": user_id},
-        {"_id": 0, "push_tokens": 1, "quiet_hours": 1, "timezone": 1},
+        {"_id": 0, "push_tokens": 1, "quiet_hours": 1, "timezone": 1, "family_group_id": 1},
     )
     if not user:
         return 0
@@ -972,6 +974,15 @@ async def push_to_user(user_id: str, title: str, body: str, data: dict) -> int:
 
     # ----- Quiet Hours gate -----
     push_type = (data or {}).get("type") or ""
+    import billing_expiration
+    if billing_expiration.emergency_refresh(data) and not user.get("family_group_id"):
+        return 0
+    if user.get("family_group_id"):
+        data = await billing_expiration.prepare_push(
+            db, user["family_group_id"], data, recipient_id=user_id,
+        )
+        if data is None:
+            return 0
     BYPASS_TYPES = {
         "sos",
         "request_location_refresh",
@@ -991,9 +1002,16 @@ async def push_to_user(user_id: str, title: str, body: str, data: dict) -> int:
     dead_tokens: List[str] = []
     try:
         import deletion_delivery as dd
+        async def validate_emergency_refresh(tx):
+            # Reservation serializes with consent, membership and resolution.
+            await fw.acquire(tx, [user["family_group_id"]])
+            return await billing_expiration.emergency_refresh_authorized(
+                tx, user["family_group_id"], data, user_id,
+            )
         outcome = await dd.run(
             db, lambda: send_expo_push(tokens, title, body, data),
             user_ids=[user_id], data=data,
+            validate=(validate_emergency_refresh if billing_expiration.emergency_refresh(data) else None),
             operation_key=(
                 f"push:{user_id}:{data.get('type')}:{data.get('stage')}:" +
                 str(data.get("occurrence_id") or data.get("alert_id") or data.get("request_id"))
@@ -1110,6 +1128,12 @@ async def push_to_family_group(family_group_id: str, title: str, body: str, data
     which is already caller-specific in practice).
     """
     if not family_group_id:
+        return 0
+    import billing_expiration
+    # Emergency refresh authorization is per recipient, never family-wide.
+    if not billing_expiration.emergency_refresh(data):
+        data = await billing_expiration.prepare_push(db, family_group_id, data)
+    if data is None:
         return 0
     if isinstance(data, dict) and "_source_tag" not in data:
         # Non-destructive — attach a lightweight breadcrumb.
@@ -1796,7 +1820,15 @@ async def _verify_otp_transaction(data: OtpVerify, db):
                 new_user=doc, link_by_name=True,
             )
         else:
-            await db.users.insert_one(doc)
+            async def register(tx):
+                from tier_public_activation import registration_stamp
+                await registration_stamp(tx, doc)
+                await tx.users.insert_one(doc)
+            import tier_billing_runtime as tiers
+            if tiers.enabled():
+                await fw.run(db, [], register)
+            else:
+                await db.users.insert_one(doc)
         if invite_code:
             logger.info(
                 "[invite-accept] user_authenticated path=signup_new user=%s",
@@ -2507,7 +2539,12 @@ async def create_member(data: FamilyMemberCreate, current=Depends(get_current_us
     existing = await db.members.count_documents({"family_group_id": current["family_group_id"]})
     # Baseline membership does not depend on a billing provider. Only an
     # addition exceeding the Free allowance requires verified paid capacity.
-    if existing >= billing.FREE_LIMIT_DEFAULT:
+    import tier_billing_runtime as tiers
+    tier_policy = await tiers.policy(db, current["family_group_id"])
+    if tier_policy is not None:
+        # Provider waits, when needed, occur before the structural transaction.
+        await tiers.status(db, current["id"])
+    if tier_policy is None and existing >= billing.FREE_LIMIT_DEFAULT:
         limit = await billing.get_member_limit_for_group(db, current)
         if limit != float("inf") and existing >= int(limit):
             raise HTTPException(
@@ -3748,7 +3785,40 @@ async def update_member_location(member_id: str, data: LocationUpdate, current=D
         # MongoDB supplies this timestamp atomically in the same write as the
         # coordinates and trace, so concurrent uploads cannot split the chain.
         mongo_update["$currentDate"] = {"location_pipeline_mongo_write_at": True}
-    r = await db.members.update_one(filter_doc, mongo_update)
+    async def publish_location(tx):
+        import billing_expiration
+        await fw.actor_in_family(tx, current["id"], current["family_group_id"])
+        emergency = None
+        if is_self:
+            emergency = await billing_expiration.active_incident_for_subject(
+                tx, current["family_group_id"], current["id"], member_id,
+            )
+        await billing_expiration.require_service(
+            tx, current["family_group_id"], "routine_location", active_sos=bool(emergency),
+        )
+        return await tx.members.update_one(filter_doc, mongo_update)
+    import billing_expiration
+    import tier_billing_runtime as tiers
+    # An existing emergency is independent of billing availability. The first
+    # lookup only selects the fenced path; that path revalidates everything.
+    emergency_candidate = (
+        await billing_expiration.active_incident_for_subject(
+            db, current["family_group_id"], current["id"], member_id,
+        ) if is_self and tiers.enabled() else None
+    )
+    try:
+        ordinary_access = (False if emergency_candidate else
+            await billing_expiration.ordinary_allowed(db, current["family_group_id"]))
+    except HTTPException as error:
+        if error.status_code != 503:
+            raise
+        # Billing failure is not tracking permission. Try only the independently
+        # authorized active-incident path under the resolution/membership fence.
+        ordinary_access = False
+    # Ordinary telemetry does not take a structural write fence. The
+    # incident-authorized exception must serialize against resolution.
+    r = (await db.members.update_one(filter_doc, mongo_update) if ordinary_access
+         else await fw.run(db, [current["family_group_id"]], publish_location))
 
     write_accepted: bool
     rejection_reason: Optional[str]
@@ -5330,6 +5400,19 @@ async def _publish_checkin_member_location(member, data):
                       coordinate_captured_at=None)
     if not update:
         return False
+    import billing_expiration
+    try:
+        ordinary_access = await billing_expiration.ordinary_allowed(db, member["family_group_id"])
+    except HTTPException as error:
+        if error.status_code != 503:
+            raise
+        logger.warning("Optional check-in location skipped: billing verification unavailable")
+        return False
+    if not ordinary_access:
+        # A welfare acknowledgment remains available in every billing stage.
+        # Its undated GPS is not incident evidence. Active SOS coordinates use
+        # the separately authorized location/snapshot paths, not this writer.
+        return False
     query = {
         "id": member["id"], "family_group_id": member["family_group_id"],
         "user_id": member["user_id"],
@@ -5784,19 +5867,28 @@ def _billing_required():
 
 api_router.include_router(google_billing_routes.router(db, get_current_user))
 _google_billing_worker = None
+_billing_access_worker = None
 
 
 @app.on_event("startup")
 async def start_google_billing_worker():
-    global _google_billing_worker
+    global _google_billing_worker, _billing_access_worker
     if google_billing.reconciliation_enabled():
         # Optional billing must not gate SOS or the rest of API startup.
         # Its worker retries initialization; billing routes fail closed.
         _google_billing_worker = asyncio.create_task(google_billing.worker(db))
+    import billing_access_notifications
+    _billing_access_worker = asyncio.create_task(billing_access_notifications.worker(db, push_to_user))
 
 
 @app.on_event("shutdown")
 async def stop_google_billing_worker():
+    if _billing_access_worker:
+        _billing_access_worker.cancel()
+        try:
+            await _billing_access_worker
+        except asyncio.CancelledError:
+            pass
     if _google_billing_worker:
         _google_billing_worker.cancel()
         try:
@@ -5846,27 +5938,13 @@ async def billing_resume(payload: Optional[BillingManagementRequest] = None, cur
 
 @api_router.post("/billing/checkout-session")
 async def billing_checkout_session(payload: CheckoutRequest, current=Depends(get_current_user)):
-    _billing_required()
-    if await billing.get_member_limit_for_group(db, current) == math.inf:
-        raise HTTPException(status_code=400, detail="Already on the Family Plan")
-    base = (os.environ.get("EXPO_BACKEND_URL") or "").rstrip("/")
-    interval = billing.normalize_interval(payload.interval)
-    # Fallback: caller-provided URLs (Expo frontend usually sets these to the public preview URL).
-    default_success = payload.success_url or f"{base}/billing-success?session_id={{CHECKOUT_SESSION_ID}}"
-    default_cancel = payload.cancel_url or f"{base}/billing-cancel"
-    try:
-        url, session_id = await billing.create_checkout_session(
-            db, current, default_success, default_cancel, interval=interval,
-        )
-    except stripe.error.StripeError as e:
-        logger.error(f"checkout-session stripe error: {e}")
-        raise HTTPException(status_code=400, detail=str(e))
-    return {
-        "checkout_url": url,
-        "session_id": session_id,
-        "interval": interval,
-        "publishable_key": os.environ.get("STRIPE_PUBLISHABLE_KEY") or None,
-    }
+    # Retire this creation endpoint for every caller. A platform/header claim is
+    # not a trustworthy boundary; existing status, management and webhooks remain.
+    # Keep a plain detail string so embedded Build83/84 clients handle it safely.
+    raise HTTPException(
+        status_code=410,
+        detail="New Stripe subscriptions are no longer available. Existing subscriptions and their management are unchanged.",
+    )
 
 
 @api_router.post("/billing/webhook")
@@ -6076,6 +6154,8 @@ async def trigger_sos(data: SOSRequest, current=Depends(get_current_user)):
                     "_contentAvailable": True,
                     "channelId": "silent_v2",
                     "_source_tag": "sos_gps_refresh",
+                    "alert_id": committed["id"],
+                    "sos_subject_id": committed["member_id"],
                 },
                 exclude_user_id=current["id"],
             )
@@ -6739,6 +6819,9 @@ async def request_location_refresh(
             f"[refresh-pipeline] STAGE=emergency_reserved request_id={request_id} "
             f"alert_id={sos_alert_id}"
         )
+    else:
+        import billing_expiration
+        await billing_expiration.require_service(db, family_id, "routine_location")
 
     import time as _t
     now = _t.time()

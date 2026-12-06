@@ -161,7 +161,15 @@ async def insert_record(db, collection, document, *, actor_id=None, owner=False)
 
 
 async def create_dependent(db, document, actor_id):
-    return await insert_record(db, "members", document, actor_id=actor_id, owner=True)
+    import tier_billing_runtime as tiers
+    gid = document.get("family_group_id")
+    async def create(tx):
+        await actor_in_family(tx, actor_id, gid, owner=True)
+        before = await tiers.begin_growth(tx, gid)
+        result = await insert_record(tx, "members", document, actor_id=actor_id, owner=True)
+        await tiers.finish_growth(tx, gid, before)
+        return result
+    return await run(db, [gid], create)
 
 
 async def insert_background_record(db, collection, document):

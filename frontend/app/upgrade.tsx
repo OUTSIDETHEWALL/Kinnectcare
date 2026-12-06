@@ -11,6 +11,8 @@ import { Colors } from '../src/theme';
 import { getBillingStatus, createCheckoutSession, BillingStatus, PaidPlan } from '../src/api';
 import { useGoogleBilling } from '../src/useGoogleBilling';
 import { usesGoogleCheckout } from '../src/googlePurchases';
+import SilverGoldPlans from '../src/SilverGoldPlans';
+import { useTierBilling } from '../src/useTierBilling';
 
 function formatPrice(cents: number, currency = 'usd'): string {
   const amount = (cents / 100).toFixed(2);
@@ -44,6 +46,8 @@ export default function UpgradeScreen() {
   const [restoring, setRestoring] = useState(false);
   const google = useGoogleBilling(() => { void load(); });
   const googleCheckout = usesGoogleCheckout(status);
+  const androidStripeRetired = Platform.OS === 'android' && !googleCheckout;
+  const tiers = useTierBilling(status?.silver_gold);
 
   const load = async () => {
     try {
@@ -55,7 +59,7 @@ export default function UpgradeScreen() {
       setLoadError(
         e?.response?.data?.detail
         || e?.message
-        || 'Could not load plan details. You can still upgrade — buttons below use default pricing.'
+        || 'Could not load plan details. Please retry; your existing access is unchanged.'
       );
     } finally {
       setLoading(false);
@@ -74,6 +78,10 @@ export default function UpgradeScreen() {
 
   const onUpgrade = async (interval: 'month' | 'year') => {
     if (submitting) return;
+    if (Platform.OS === 'android' && !googleCheckout) {
+      Alert.alert('Subscriptions unavailable', 'New Android subscriptions use Google Play. Please try again later. Your existing access is unchanged.');
+      return;
+    }
     setSubmitting(interval);
     try {
       if (googleCheckout) {
@@ -142,6 +150,54 @@ export default function UpgradeScreen() {
   const savings = (status?.annual_savings_cents || annual?.savings_cents || 4389);
   const savingsLabel = savings > 0 ? `Save ${formatPrice(savings)}` : null;
 
+  if (status?.silver_gold?.available) {
+    const tierStatus = status.silver_gold;
+    const complete = async (action: () => Promise<BillingStatus>) => {
+      try {
+        const verified = await action();
+        setStatus(verified);
+        const active = ['verified_paid', 'provider_grace', 'legacy_paid'].includes(
+          verified.silver_gold?.financial_state || '',
+        );
+        Alert.alert(active ? 'Subscription verified' : 'Verification pending',
+          active ? 'Your family plan is available.' : 'Please do not purchase again while your subscription is being verified.');
+      } catch (error: any) {
+        if (!error?.userCancelled) Alert.alert('Billing verification', error?.message || 'Please retry later.');
+      }
+    };
+    return (
+      <SafeAreaView style={styles.safe} edges={['top']}>
+        <View style={styles.header}>
+          <TouchableOpacity testID="upgrade-back"
+            accessibilityLabel="Back"
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/dashboard'))}
+            style={styles.backBtn}>
+            <Icon name="arrow-back" size={28} color={Colors.textPrimary} />
+          </TouchableOpacity>
+          <Text style={styles.headerTitle}>Family plans</Text>
+          <View style={{ width: 44 }} />
+        </View>
+        <SilverGoldPlans options={tiers.options}
+          memberCount={tierStatus.member_count} memberLimit={tierStatus.member_limit}
+          tier={tierStatus.tier} overCapacity={tierStatus.over_capacity}
+          canPurchase={googleCheckout && (tierStatus.can_purchase || tierStatus.can_replace === true)} busy={tiers.busy}
+          currentPeriod={tierStatus.interval}
+          trialing={tierStatus.replacement_source?.provider_status === 'trialing'}
+          pendingChange={tierStatus.replacement_source?.has_pending_change === true}
+          error={tiers.error || (tierStatus.requires_review
+            ? 'Billing ownership or account eligibility needs review. Your existing records and billing management remain available.'
+            : null)}
+          paidThrough={tierStatus.paid_through ? new Date(tierStatus.paid_through).toLocaleDateString() : null}
+          cancelAtPeriodEnd={tierStatus.cancel_at_period_end}
+          providerGrace={tierStatus.financial_state === 'provider_grace'}
+          billingAccess={tierStatus.billing_access}
+          onPurchase={id => { void complete(() => tiers.purchase(id)); }}
+          onRestore={() => { void complete(tiers.restore); }}
+          onManage={() => { void onManage(); }} />
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
@@ -152,7 +208,7 @@ export default function UpgradeScreen() {
         >
           <Icon name="arrow-back" size={28} color={Colors.textPrimary} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>{isPaid ? 'Your Plan' : 'Upgrade'}</Text>
+        <Text style={styles.headerTitle}>{isPaid ? 'Your Plan' : androidStripeRetired ? 'Subscriptions' : 'Upgrade'}</Text>
         <View style={{ width: 44 }} />
       </View>
 
@@ -170,11 +226,13 @@ export default function UpgradeScreen() {
                 accessibilityLabel="Kinnship shield and checkmark logo"
               />
               <Text style={styles.heroTitle}>
-                {isPaid ? 'Kinnship Family Plan' : 'Upgrade to Family Plan'}
+                {isPaid ? 'Kinnship Family Plan' : androidStripeRetired ? 'Kinnship subscriptions' : 'Upgrade to Family Plan'}
               </Text>
               <Text style={styles.heroSub}>
                 {isPaid
                   ? `You're on the ${status?.plan_label || 'Family Plan'}. All premium features are unlocked.`
+                  : androidStripeRetired
+                  ? 'New Android subscriptions use Google Play. Your current access is unchanged.'
                   : 'Unlock unlimited family members and every premium feature. Cancel anytime.'}
               </Text>
               {isPaid && status?.current_period_end ? (
@@ -185,12 +243,12 @@ export default function UpgradeScreen() {
             </View>
 
             {/* Features list */}
-            <View style={styles.featuresCard}>
+            {(!androidStripeRetired || isPaid) && <View style={styles.featuresCard}>
               <Text style={styles.featuresLabel}>WHAT&apos;S INCLUDED</Text>
               {FEATURES.map((f) => (
                 <Text key={f} style={styles.featureLine}>{f}</Text>
               ))}
-            </View>
+            </View>}
 
             {!isPaid ? (
               <>
@@ -222,6 +280,12 @@ export default function UpgradeScreen() {
                       />
                     ))}
                   </>
+                ) : androidStripeRetired ? (
+                  <View style={styles.errorBanner} testID="android-stripe-retired">
+                    <Text style={styles.errorBannerText}>
+                      Google Play subscription options are not available right now. Please try again later.
+                    </Text>
+                  </View>
                 ) : (
                   <>
                 {/* Annual plan (recommended, highlighted) */}
@@ -284,13 +348,15 @@ export default function UpgradeScreen() {
               </TouchableOpacity>
             )}
             <Text style={styles.footer}>
-              {googleCheckout
+              {androidStripeRetired
+                ? 'Existing subscriptions keep their current terms and can still be managed in Manage Subscription.'
+                : googleCheckout
                 ? 'New Android subscriptions are billed by Google Play and renew automatically until cancelled. Manage or cancel in Google Play. Existing Stripe subscriptions remain separate.'
                 : 'Payments are processed securely by Stripe. Your card is charged immediately and your subscription renews automatically until cancelled.'}
             </Text>
 
             <View style={{ height: 16 }} />
-            {!googleCheckout && <TouchableOpacity
+            {Platform.OS !== 'android' && !googleCheckout && <TouchableOpacity
               onPress={() => Linking.openURL('https://stripe.com/legal/consumer')}
               hitSlop={10}
             >

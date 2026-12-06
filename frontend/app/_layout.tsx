@@ -50,6 +50,7 @@ import { logStartupEvent } from '../src/startupDiagnostics';
 import { recordNativeStartupCheckpoint } from '../src/nativeStartupRecorder';
 import { captureEmailLink } from '../src/emailLinks';
 import { useGoogleBillingRecovery } from '../src/useGoogleBillingRecovery';
+import BillingAccessBanner from '../src/BillingAccessBanner';
 
 // This is the first executed JS-side checkpoint in the root bundle.
 recordNativeStartupCheckpoint('js_runtime_initialized');
@@ -57,7 +58,7 @@ recordNativeStartupCheckpoint('js_runtime_initialized');
 function RootNav() {
   const { user, loading } = useAuth();
   useGoogleBillingRecovery();
-  const segments = useSegments();
+  const segments: readonly string[] = useSegments();
   const router = useRouter();
   const pathname = usePathname();
   const [onboardingChecked, setOnboardingChecked] = useState(false);
@@ -505,6 +506,18 @@ function RootNav() {
         });
       } catch (_e) {}
     };
+    if (t === 'billing_access') {
+      const segment = segments[0] as string | undefined;
+      if (loading || !user?.id || !initialLinkChecked || !onboardingChecked ||
+          !disclaimerChecked || !permissionsChecked || !appLockChecked ||
+          needsOnboarding || needsDisclaimer || needsPermissions || needsAppLockUnlock ||
+          !segment || ['index', '(auth)', 'onboarding', 'disclaimer'].includes(segment)) {
+        throw new Error('Billing tap is waiting for authenticated navigation');
+      }
+      __logRoute('/upgrade');
+      router.replace('/upgrade');
+      return;
+    }
     const medicationRoute = medicationSelfDueRoute(data);
     if (medicationRoute) {
       const segment = segments[0] as string | undefined;
@@ -1728,7 +1741,10 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <AuthProvider>
         <StatusBar style="dark" />
-        <RootNav />
+        <View style={{ flex: 1 }}>
+          <RootNav />
+          <BillingAccessBanner />
+        </View>
       </AuthProvider>
     </SafeAreaProvider>
   );
