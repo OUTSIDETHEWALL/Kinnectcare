@@ -2,6 +2,7 @@
 import { tierStoreProduct, addTrial } from './fixtures/googleTierStore';
 const mockPost = jest.fn();
 const mockSDK = {
+  setLogHandler: jest.fn(),
   configure: jest.fn(),
   setLogLevel: jest.fn(),
   LOG_LEVEL: { ERROR: 'ERROR' },
@@ -21,6 +22,7 @@ jest.mock('react-native', () => ({
   TurboModuleRegistry: { get: jest.fn() },
 }));
 jest.mock('../api', () => ({ api: { post: (...args: unknown[]) => mockPost(...args) } }));
+jest.mock('../refreshPipelineLog', () => ({ logPipelineEvent: jest.fn() }));
 jest.mock('react-native-purchases', () => ({ __esModule: true, default: mockSDK }));
 
 let subject: typeof import('../googlePurchases');
@@ -117,6 +119,35 @@ test('maps both store-priced base plans and configures only opaque identity plus
     apiKey: 'goog_synthetic_public_key', appUserID: binding.app_user_id,
   });
   expect(mockPost).toHaveBeenCalledWith('/billing/google/identity', {});
+});
+
+test('native diagnostics handler never forwards raw messages or blocks configuration', async () => {
+  mockSDK.setLogHandler.mockImplementationOnce(() => { throw new Error('optional handler unavailable'); });
+  await expect(subject.loadGooglePlans('buyer', () => 'buyer')).resolves.toBeDefined();
+  expect(mockSDK.configure).toHaveBeenCalled();
+});
+
+test('identity failure is preserved and prevents native store access', async () => {
+  const error = { response: { status: 503, data: 'private' } };
+  mockPost.mockRejectedValueOnce(error);
+  await expect(subject.loadGoogleTierPlans('buyer', () => 'buyer')).rejects.toBe(error);
+  expect(mockSDK.configure).not.toHaveBeenCalled();
+  expect(mockSDK.getOfferings).not.toHaveBeenCalled();
+  const { logPipelineEvent } = require('../refreshPipelineLog');
+  expect(logPipelineEvent).toHaveBeenCalledWith({
+    stage: 'billing', billing: { operation: 'identity', outcome: 'unclassified', code: 503 },
+  });
+});
+
+test('native offerings error is preserved with only safe diagnostic fields', async () => {
+  tierCatalog(false);
+  const error = { code: '23', message: 'Configuration failure token=secret', userInfo: { token: 'secret' } };
+  mockSDK.getOfferings.mockRejectedValueOnce(error);
+  await expect(subject.loadGoogleTierPlans('buyer', () => 'buyer')).rejects.toBe(error);
+  const { logPipelineEvent } = require('../refreshPipelineLog');
+  expect(logPipelineEvent).toHaveBeenCalledWith({
+    stage: 'billing', billing: { operation: 'offerings', outcome: 'configuration', code: 23 },
+  });
 });
 
 test('tier plans use the explicitly mapped offering and localized SDK prices, not the legacy default', async () => {

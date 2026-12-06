@@ -325,6 +325,7 @@ async def reconcile(db, user_id, client=None, access_observation=None, *, enviro
     )
     if not lease:
         raise HTTPException(409, "Subscription verification already in progress; retry shortly")
+    stage = "family_context"
     try:
         # The initial identity lookup can wait behind another completed
         # verification. Only the lease-winning document is current authority.
@@ -333,11 +334,13 @@ async def reconcile(db, user_id, client=None, access_observation=None, *, enviro
             raise HTTPException(409, "Billing configuration changed during verification")
         tier_context = await tiers.verification_context(db, user, environment=environment)
         observed_at = now()
+        stage = "provider_snapshot"
         snapshot = await asyncio.wait_for(
             (client or RevenueCat(config)).snapshot(app_user_id), VERIFY_TIMEOUT_SECONDS,
         )
         # A lookup begun before expiration is not post-expiration evidence.
         # Keep its observation time even if REST pagination finishes later.
+        stage = "projection"
         grant, chains = projection(config, app_user_id, *snapshot, at=observed_at)
         settings(user=user, environment=environment)
         async def persist(database):
@@ -391,6 +394,7 @@ async def reconcile(db, user_id, client=None, access_observation=None, *, enviro
             )
             if result.matched_count != 1:
                 raise HTTPException(409, "Account changed during verification; retry")
+        stage = "family_commit"
         if tier_context is None and not (environments.isolated() and user.get("family_group_id")):
             await persist(db)
         else:
@@ -407,7 +411,25 @@ async def reconcile(db, user_id, client=None, access_observation=None, *, enviro
             {"id": user_id, paths["lock"] + ".token": token},
             {"$set": {paths["retry"]: now() + timedelta(seconds=RETRY_SECONDS)}},
         )
-        log.warning("Google billing verification deferred reason=%s", type(exc).__name__)
+        # Never include exception text, provider bodies, URLs or purchaser IDs.
+        # HTTPException class alone hid the actual failing stage in production.
+        status = exc.status_code if isinstance(exc, HTTPException) else 0
+        reason = (
+            "family_transaction_timeout" if isinstance(exc, HTTPException)
+            and exc.detail == "Family operation timed out; check its status before retrying."
+            else "deadline" if isinstance(exc, TimeoutError)
+            else "http_rejection" if isinstance(exc, HTTPException)
+            else "transport" if isinstance(exc, httpx.HTTPError)
+            else "internal"
+        )
+        exception = next((label for cls, label in (
+            (HTTPException, "HTTPException"), (TimeoutError, "TimeoutError"),
+            (httpx.HTTPError, "HTTPError"), (KeyError, "KeyError"),
+            (TypeError, "TypeError"), (ValueError, "ValueError"),
+            (AttributeError, "AttributeError"), (RuntimeError, "RuntimeError"),
+        ) if isinstance(exc, cls)), "Other")
+        log.warning("Google billing verification deferred stage=%s status=%s reason=%s exception=%s",
+                    stage, status, reason, exception)
         if isinstance(exc, HTTPException):
             raise
         raise HTTPException(503, "Subscription verification temporarily unavailable; retry shortly") from None

@@ -3,6 +3,19 @@ name: Git push in Replit
 description: How to push local commits to GitHub from the Replit workspace when the built-in credential helper is broken.
 ---
 
+## Upload byte integrity
+
+Reject truncated shell-callback output before parsing upload manifests, even
+when it parses as valid JSON. Validate each decoded blob against its local Git
+blob SHA, then validate the complete tree and commit before publishing a branch.
+
+**Why:** Output-budget truncation can remove a file entry and join portions of
+adjacent Base64 contents while leaving syntactically valid JSON. Base64 alone
+does not establish byte integrity.
+
+**How to apply:** Transfer large blobs separately with explicit budgets, fail
+on `truncated`, and keep all blob/tree/commit hash checks.
+
 ## The rule
 Try `GITHUB_PAT` (stored as a Replit secret) with the `x-access-token` URL scheme, not the built-in credential helper. If GitHub rejects that PAT, use the already-added GitHub connector's Git Data and Pull Request APIs; do not request a token from the user.
 

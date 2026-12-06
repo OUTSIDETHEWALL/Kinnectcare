@@ -1145,7 +1145,7 @@ export default function MeScreen() {
           {billing?.plan !== 'family_plan' ? (
             <>
               <Text style={styles.planPitch}>
-                Unlock unlimited family members, weekly compliance charts, and priority SOS push from $11.99/month — or save 31% with the annual plan.
+                Silver supports 3 people and Gold supports 9, including the owner. Both include the same safety features. See store pricing and availability.
               </Text>
               <TouchableOpacity
                 testID="me-view-plans"

@@ -7,6 +7,7 @@ import type { TierBillingStatus } from './tierBilling';
 import { googleTierTerms, requireSameTierQuote } from './googleTierTerms';
 import type { TierCheckoutQuote } from './googleTierTerms';
 import { googleTierReplacement } from './googleTierReplacement';
+import { billingFailure, billingCatalog } from './billingDiagnostics';
 
 type Binding = {
   user_id: string;
@@ -65,12 +66,19 @@ async function bind(expectedUser: string, currentUser: () => string | undefined,
     if (!expectedUser || currentUser() !== expectedUser) throw new Error('Account changed. Reopen your plan screen.');
   };
   check();
-  const { data: binding } = await api.post<Binding>('/billing/google/identity', {});
+  const { data: binding } = await api.post<Binding>('/billing/google/identity', {}).catch(error => {
+    billingFailure('identity', error);
+    throw error;
+  });
   check();
   if (binding.user_id !== expectedUser) throw new Error('Billing account mismatch.');
   const Purchases: SDK = (await import('react-native-purchases')).default;
   check();
   if (!configured) {
+    // Existing native API; keep ERROR level and never forward raw SDK messages.
+    try {
+      Purchases.setLogHandler((_level, message) => billingFailure('sdk', message));
+    } catch { /* optional diagnostics must not prevent SDK configuration */ }
     await Purchases.setLogLevel(Purchases.LOG_LEVEL.ERROR);
     check();
     Purchases.configure({ apiKey, appUserID: binding.app_user_id });
@@ -148,6 +156,7 @@ function tierPackages(binding: Binding, offerings: Awaited<ReturnType<SDK['getOf
   const state = binding.silver_gold;
   if (!state?.available) throw new Error('Silver and Gold billing is not active for this family.');
   const offering = offerings.all[state.offering_id];
+  billingCatalog(Boolean(offering), offering?.availablePackages.length ?? 0);
   if (!offering) throw new Error('These plans are not available from Google Play. Please retry later.');
   return state.products.map(product => {
     const selected = offering.availablePackages.find(p =>
@@ -172,7 +181,10 @@ ReturnType<typeof googleTierTerms> & { unavailableReason?: string } {
 export function loadGoogleTierPlans(userId: string, current: () => string | undefined) {
   return exclusive(async () => {
     const { Purchases, binding, check } = await bind(userId, current);
-    const offerings = await Purchases.getOfferings();
+    const offerings = await Purchases.getOfferings().catch(error => {
+      billingFailure('offerings', error);
+      throw error;
+    });
     check();
     return tierPackages(binding, offerings).map(p => {
       const terms = tierTerms(p, binding);
