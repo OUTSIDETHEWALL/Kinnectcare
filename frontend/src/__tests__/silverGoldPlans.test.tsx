@@ -47,6 +47,79 @@ function press(tree: ReturnType<typeof TestRenderer.create>, testID: string) {
   act(() => element.props.onPress());
 }
 
+function flatStyle(style: any): Record<string, any> {
+  return Object.assign({}, ...(Array.isArray(style) ? style.flat(Infinity) : [style]).filter(Boolean));
+}
+
+function contrast(first: string, second: string) {
+  const luminance = (hex: string) => {
+    const values = hex.replace('#', '').match(/.{2}/g)!.map(value => {
+      const channel = parseInt(value, 16) / 255;
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return values[0] * 0.2126 + values[1] * 0.7152 + values[2] * 0.0722;
+  };
+  const a = luminance(first), b = luminance(second);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+test.each(['month', 'year'])('Gold colors follow the selected %s option and leave the other neutral', period => {
+  const tree = mount(props());
+  press(tree, 'select-gold');
+  press(tree, `select-period-${period}`);
+  const card = flatStyle(tree.root.findByProps({ testID: 'select-gold' }).props.style);
+  const selected = tree.root.findByProps({ testID: `select-period-${period}` });
+  const selectedStyle = flatStyle(selected.props.style);
+  expect(selectedStyle.backgroundColor).toBe(card.backgroundColor);
+  expect(contrast(selectedStyle.borderColor, selectedStyle.backgroundColor)).toBeGreaterThanOrEqual(3);
+  expect(selectedStyle.borderColor).not.toBe('#1B5E35');
+  expect(selectedStyle.borderColor).toBe(
+    flatStyle(tree.root.findByProps({ testID: 'purchase-plan' }).props.style).borderColor,
+  );
+  const other = tree.root.findByProps({ testID: `select-period-${period === 'month' ? 'year' : 'month'}` });
+  expect(flatStyle(other.props.style).backgroundColor).not.toBe(selectedStyle.backgroundColor);
+  expect(flatStyle(other.props.style).borderColor).not.toBe(selectedStyle.borderColor);
+  for (const text of other.findAllByType(Text)) {
+    expect(flatStyle(text.props.style).color).not.toBe('#1B5E35');
+  }
+  const titleColor = flatStyle(selected.findAllByType(Text)[0].props.style).color;
+  expect(contrast(titleColor, selectedStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+  act(() => tree.unmount());
+});
+
+test('switching back to Silver restores the existing green billing and button colors', () => {
+  const tree = mount(props());
+  const initialPeriod = flatStyle(tree.root.findByProps({ testID: 'select-period-month' }).props.style);
+  const initialButton = flatStyle(tree.root.findByProps({ testID: 'purchase-plan' }).props.style);
+  press(tree, 'select-gold');
+  expect(flatStyle(tree.root.findByProps({ testID: 'purchase-plan' }).props.style).backgroundColor)
+    .not.toBe(initialButton.backgroundColor);
+  press(tree, 'select-silver');
+  expect(flatStyle(tree.root.findByProps({ testID: 'select-period-month' }).props.style)).toEqual(initialPeriod);
+  expect(flatStyle(tree.root.findByProps({ testID: 'purchase-plan' }).props.style)).toEqual(initialButton);
+  act(() => tree.unmount());
+});
+
+test.each([
+  { name: 'enabled', canPurchase: true, busy: false },
+  { name: 'disabled', canPurchase: false, busy: false },
+  { name: 'busy', canPurchase: true, busy: true },
+])('Gold purchase text keeps accessible contrast when $name', ({ canPurchase, busy }) => {
+  const tree = mount(props({ canPurchase, busy }));
+  press(tree, 'select-gold');
+  const button = tree.root.findByProps({ testID: 'purchase-plan' });
+  const background = flatStyle(button.props.style).backgroundColor;
+  const textColor = flatStyle(button.findAllByType(Text)[0].props.style).color;
+  expect(contrast(textColor, background)).toBeGreaterThanOrEqual(4.5);
+  if (canPurchase && !busy) {
+    expect(textColor).not.toBe('#FFFFFF');
+    expect(button.findAllByType(Text)[0].props.children).toBe('Continue with Gold');
+    expect(contrast(flatStyle(button.props.style).borderColor, background)).toBeGreaterThanOrEqual(3);
+  }
+  if (busy) expect(button.findByType('ActivityIndicator').props.color).toBe(textColor);
+  act(() => tree.unmount());
+});
+
 test('pending store prices show loading rather than unavailable and cannot start a purchase', () => {
   const value = props({ options: [], loadingPrices: true });
   const tree = mount(value);
