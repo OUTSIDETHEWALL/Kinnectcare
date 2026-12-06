@@ -974,9 +974,13 @@ async def push_to_user(user_id: str, title: str, body: str, data: dict) -> int:
 
     # ----- Quiet Hours gate -----
     push_type = (data or {}).get("type") or ""
+    import billing_expiration
+    if billing_expiration.emergency_refresh(data) and not user.get("family_group_id"):
+        return 0
     if user.get("family_group_id"):
-        import billing_expiration
-        data = await billing_expiration.prepare_push(db, user["family_group_id"], data)
+        data = await billing_expiration.prepare_push(
+            db, user["family_group_id"], data, recipient_id=user_id,
+        )
         if data is None:
             return 0
     BYPASS_TYPES = {
@@ -998,9 +1002,16 @@ async def push_to_user(user_id: str, title: str, body: str, data: dict) -> int:
     dead_tokens: List[str] = []
     try:
         import deletion_delivery as dd
+        async def validate_emergency_refresh(tx):
+            # Reservation serializes with consent, membership and resolution.
+            await fw.acquire(tx, [user["family_group_id"]])
+            return await billing_expiration.emergency_refresh_authorized(
+                tx, user["family_group_id"], data, user_id,
+            )
         outcome = await dd.run(
             db, lambda: send_expo_push(tokens, title, body, data),
             user_ids=[user_id], data=data,
+            validate=(validate_emergency_refresh if billing_expiration.emergency_refresh(data) else None),
             operation_key=(
                 f"push:{user_id}:{data.get('type')}:{data.get('stage')}:" +
                 str(data.get("occurrence_id") or data.get("alert_id") or data.get("request_id"))
@@ -1119,7 +1130,9 @@ async def push_to_family_group(family_group_id: str, title: str, body: str, data
     if not family_group_id:
         return 0
     import billing_expiration
-    data = await billing_expiration.prepare_push(db, family_group_id, data)
+    # Emergency refresh authorization is per recipient, never family-wide.
+    if not billing_expiration.emergency_refresh(data):
+        data = await billing_expiration.prepare_push(db, family_group_id, data)
     if data is None:
         return 0
     if isinstance(data, dict) and "_source_tag" not in data:
@@ -3774,9 +3787,9 @@ async def update_member_location(member_id: str, data: LocationUpdate, current=D
         mongo_update["$currentDate"] = {"location_pipeline_mongo_write_at": True}
     async def publish_location(tx):
         import billing_expiration
-        access = await billing_expiration.family_access(tx, current["family_group_id"])
+        await fw.actor_in_family(tx, current["id"], current["family_group_id"])
         emergency = None
-        if not access["full_access"] and is_self:
+        if is_self:
             emergency = await billing_expiration.active_incident_for_subject(
                 tx, current["family_group_id"], current["id"], member_id,
             )
@@ -3785,9 +3798,25 @@ async def update_member_location(member_id: str, data: LocationUpdate, current=D
         )
         return await tx.members.update_one(filter_doc, mongo_update)
     import billing_expiration
-    ordinary_access = await billing_expiration.ordinary_allowed(db, current["family_group_id"])
-    # Ordinary telemetry never takes a structural write fence. Only the
-    # restricted-stage active-SOS exception must serialize against resolution.
+    import tier_billing_runtime as tiers
+    # An existing emergency is independent of billing availability. The first
+    # lookup only selects the fenced path; that path revalidates everything.
+    emergency_candidate = (
+        await billing_expiration.active_incident_for_subject(
+            db, current["family_group_id"], current["id"], member_id,
+        ) if is_self and tiers.enabled() else None
+    )
+    try:
+        ordinary_access = (False if emergency_candidate else
+            await billing_expiration.ordinary_allowed(db, current["family_group_id"]))
+    except HTTPException as error:
+        if error.status_code != 503:
+            raise
+        # Billing failure is not tracking permission. Try only the independently
+        # authorized active-incident path under the resolution/membership fence.
+        ordinary_access = False
+    # Ordinary telemetry does not take a structural write fence. The
+    # incident-authorized exception must serialize against resolution.
     r = (await db.members.update_one(filter_doc, mongo_update) if ordinary_access
          else await fw.run(db, [current["family_group_id"]], publish_location))
 
@@ -6125,6 +6154,8 @@ async def trigger_sos(data: SOSRequest, current=Depends(get_current_user)):
                     "_contentAvailable": True,
                     "channelId": "silent_v2",
                     "_source_tag": "sos_gps_refresh",
+                    "alert_id": committed["id"],
+                    "sos_subject_id": committed["member_id"],
                 },
                 exclude_user_id=current["id"],
             )

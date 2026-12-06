@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import family_group as fg  # noqa: E402
+from test_email_links import Collection as TransactionCollection, Database as TransactionDatabase
 
 
 OWNER_ID = "owner-user"
@@ -34,71 +35,23 @@ def _matches(document: dict, query: dict) -> bool:
     return True
 
 
-class FakeCollection:
+class FakeCollection(TransactionCollection):
     def __init__(self, documents=None):
-        self.documents = [dict(document) for document in (documents or [])]
+        super().__init__()
+        self.rows = [dict(document) for document in (documents or [])]
 
-    async def find_one(self, query, projection=None):
-        for document in self.documents:
-            if _matches(document, query):
-                if not projection:
-                    return dict(document)
-                included = {
-                    key for key, enabled in projection.items()
-                    if enabled and key != "_id"
-                }
-                if included:
-                    return {
-                        key: value for key, value in document.items()
-                        if key in included
-                    }
-                return {
-                    key: value for key, value in document.items()
-                    if projection.get(key, 1)
-                }
-        return None
+    @property
+    def documents(self):
+        return self.rows
 
-    async def count_documents(self, query):
-        return sum(_matches(document, query) for document in self.documents)
-
-    async def insert_one(self, document):
-        self.documents.append(dict(document))
-        return SimpleNamespace(inserted_id=document.get("id"))
-
-    async def update_one(self, query, update, upsert=False):
-        for document in self.documents:
-            if _matches(document, query):
-                before = dict(document)
-                document.update(update.get("$set", {}))
-                return SimpleNamespace(
-                    matched_count=1,
-                    modified_count=int(document != before),
-                )
-        if upsert:
-            document = {**query, **update.get("$setOnInsert", {}), **update.get("$set", {})}
-            self.documents.append(document)
-            return SimpleNamespace(matched_count=0, modified_count=0, upserted_id=document.get("_id"))
-        return SimpleNamespace(matched_count=0, modified_count=0)
-
-    async def update_many(self, query, update):
-        modified = 0
-        for document in self.documents:
-            if _matches(document, query):
-                before = dict(document)
-                document.update(update.get("$set", {}))
-                modified += int(document != before)
-        return SimpleNamespace(matched_count=modified, modified_count=modified)
-
-    async def delete_one(self, query):
-        for index, document in enumerate(self.documents):
-            if _matches(document, query):
-                self.documents.pop(index)
-                return SimpleNamespace(deleted_count=1)
-        return SimpleNamespace(deleted_count=0)
+    @documents.setter
+    def documents(self, value):
+        self.rows = value
 
 
-class FakeDatabase:
+class FakeDatabase(TransactionDatabase):
     def __init__(self):
+        super().__init__()
         self.users = FakeCollection([
             {
                 "id": OWNER_ID,
@@ -130,9 +83,12 @@ class FakeDatabase:
         self.alerts = FakeCollection()
         self.checkins = FakeCollection()
         self.medication_logs = FakeCollection()
-
-    def __getitem__(self, name):
-        return getattr(self, name)
+        # Reuse the existing rollback-capable, session-aware offline adapter.
+        # Real Mongo conflict semantics remain covered by the integration suite.
+        self.collections.update({
+            name: value for name, value in vars(self).items()
+            if isinstance(value, TransactionCollection)
+        })
 
 
 def _endpoint(router, path: str, method: str | None = None):
@@ -185,21 +141,27 @@ def test_remove_account_then_reinvite_same_email():
     asyncio.run(scenario())
 
 
-def test_solo_group_creation_fails_if_user_was_not_moved():
+def test_solo_group_creation_fails_if_user_was_not_moved(monkeypatch):
     database = FakeDatabase()
-    database.users.documents = [
-        document for document in database.users.documents
-        if document["id"] != MEMBER_ID
-    ]
+    current = dict(database.users.documents[1])
+    update = database.users.update_one
+    async def fail_move(query, mutation, **kwargs):
+        # Keep the identity present for fresh authorization, then reproduce a
+        # failed authoritative movement write. Do not fail at the earlier guard.
+        if query == {"id": MEMBER_ID} and "family_group_id" in mutation.get("$set", {}):
+            return SimpleNamespace(matched_count=0, modified_count=0)
+        return await update(query, mutation, **kwargs)
+    monkeypatch.setattr(database.users, "update_one", fail_move)
     original_group_count = len(database.family_groups.documents)
 
     with pytest.raises(RuntimeError, match="Could not move user"):
         asyncio.run(fg.create_group_for_user(
             database,
-            {"id": MEMBER_ID, "full_name": "Family Member"},
+            current,
         ))
 
     assert len(database.family_groups.documents) == original_group_count
+    assert next(u for u in database.users.documents if u["id"] == MEMBER_ID)["family_group_id"] == ORIGINAL_GROUP_ID
 
 
 def test_family_administration_ignores_stale_user_role():

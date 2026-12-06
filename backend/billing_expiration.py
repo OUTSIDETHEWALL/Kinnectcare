@@ -248,10 +248,12 @@ async def family_access(db, family_id, *, at=None):
 
 
 async def require_service(db, family_id, service, *, at=None, active_sos=False):
-    access = await family_access(db, family_id, at=at)
     # active_sos must come from an existing authorized incident lookup, never
     # from a client boolean or a generic claim that a family has an emergency.
-    if access["full_access"] or active_sos or (service == "new_sos" and access["new_sos"]):
+    if active_sos:
+        return {"stage": "active_sos", "full_access": False, "new_sos": False}
+    access = await family_access(db, family_id, at=at)
+    if access["full_access"] or (service == "new_sos" and access["new_sos"]):
         return access
     code = 503 if access["stage"] == "verification_pending" else 402
     raise HTTPException(code, {
@@ -271,8 +273,59 @@ async def occurrence_allowed(db, family_id, occurrence_at, *, at=None):
     return access["full_access"] and (not resumed or instant(occurrence_at) >= resumed)
 
 
-async def prepare_push(db, family_id, data):
+def emergency_refresh(data):
+    return bool(data and data.get("type") == "request_location_refresh"
+                and data.get("_source_tag") == "sos_gps_refresh")
+
+
+async def emergency_refresh_authorized(db, family_id, data, recipient_id):
+    """Only the current linked, consenting subject of this unresolved SOS.
+
+    Metadata is not authority. Recheck during delivery reservation under the
+    family fence; a late device response still needs the location write fence.
+    """
+    if not recipient_id or not data.get("alert_id") or not data.get("sos_subject_id"):
+        return False
+    alert = await db.alerts.find_one({
+        "id": data["alert_id"], "family_group_id": family_id,
+        "type": "sos", "resolved": {"$ne": True},
+    })
+    if not alert or alert.get("member_id") != data["sos_subject_id"]:
+        return False
+    owner, subject, kind = alert.get("owner_id"), alert.get("member_id"), alert.get("sos_subject_kind")
+    if not owner or kind not in (None, "user", "member"):
+        return False
+    if not await db.users.find_one({"id": owner, "family_group_id": family_id}):
+        return False
+    selector = {"family_group_id": family_id}
+    if kind == "user" or (kind is None and subject == owner):
+        if subject != owner:
+            return False
+        if kind is None and await db.members.find_one({
+            "id": subject, "user_id": {"$ne": owner},
+        }):
+            return False
+        selector["user_id"] = owner
+    else:
+        selector["id"] = subject
+    profiles = await db.members.find(selector).to_list(2)
+    if len(profiles) != 1 or profiles[0].get("user_id") != recipient_id:
+        return False
+    user = await db.users.find_one({"id": recipient_id, "family_group_id": family_id})
+    if not user or user.get("location_sharing_enabled") is not True:
+        return False
+    from sos_location_snapshot import sharing_matches
+    profile = profiles[0]
+    return sharing_matches(profile, profile["id"], recipient_id,
+                           user.get("location_consent_generation", 0))
+
+
+async def prepare_push(db, family_id, data, *, recipient_id=None):
     data = dict(data or {})
+    if emergency_refresh(data):
+        return data if await emergency_refresh_authorized(
+            db, family_id, data, recipient_id,
+        ) else None
     if data.get("type") in (
         "sos", "alert_resolved", "billing_access", "family_invite", "family_join", "account_security",
     ):
@@ -297,15 +350,24 @@ async def active_incident_for_subject(db, family_id, user_id, member_id):
     Does not replace the original handler's consent or incident authorization.
     A caregiver's unrelated SOS must not reopen routine tracking of a relative.
     """
-    profile = await db.members.find_one(
-        {"id": member_id, "family_group_id": family_id, "user_id": user_id},
-    )
-    if not profile:
-        return None
-    return await db.alerts.find_one({
+    alert = await db.alerts.find_one({
         "family_group_id": family_id, "type": "sos", "resolved": {"$ne": True},
         "$or": [{"owner_id": user_id, "member_id": user_id}, {"member_id": member_id}],
     })
+    if not alert:
+        return None
+    if alert.get("sos_subject_kind") == "member" and alert["member_id"] != member_id:
+        return None
+    if not await emergency_refresh_authorized(db, family_id, {
+        "alert_id": alert["id"], "sos_subject_id": alert["member_id"],
+    }, user_id):
+        return None
+    # The write target must be this exact linked profile, including for legacy
+    # self SOS incidents whose saved subject is the initiating account ID.
+    profile = await db.members.find_one({
+        "id": member_id, "family_group_id": family_id, "user_id": user_id,
+    })
+    return alert if profile else None
 
 
 async def authorize_request(db, user, request):

@@ -17,7 +17,7 @@ class SyncHarness(RepairHarness):
         self.sync_filters = []
         self.sync_results = []
 
-    def find_candidates(self, query, projection):
+    def find_candidates(self, query, projection, **kwargs):
         assert query["user_id"] == {"$ne": None, "$exists": True}
         docs = []
         if self.member.get("user_id") and (
@@ -32,7 +32,7 @@ class SyncHarness(RepairHarness):
                 yield doc
         return cursor()
 
-    async def update_member(self, query, mutation):
+    async def update_member(self, query, mutation, **kwargs):
         if mutation.get("$set", {}).get("location_sharing_enabled") is False:
             self.sync_filters.append(copy.deepcopy(query))
             if self.pause_at == "write":

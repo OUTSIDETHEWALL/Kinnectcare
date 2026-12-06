@@ -31,7 +31,7 @@ class CreationHarness(CheckinHarness):
         self.db.users.find = MagicMock(side_effect=self.users_cursor)
         self.db.migrations.insert_one = AsyncMock()
 
-    def users_cursor(self, *args):
+    def users_cursor(self, *args, **kwargs):
         snapshot = copy.deepcopy(self.user)
 
         async def cursor():
@@ -44,7 +44,7 @@ class CreationHarness(CheckinHarness):
             self.entered.set()
             await self.release.wait()
 
-    async def find_member(self, query, projection=None):
+    async def find_member(self, query, projection=None, **kwargs):
         result = next((copy.deepcopy(doc) for doc in self.rows if matches(doc, query)), None)
         await self.barrier("lookup")
         if result and projection:
@@ -52,7 +52,7 @@ class CreationHarness(CheckinHarness):
                       if projection.get(key, 1)}
         return result
 
-    async def update_member(self, query, mutation, upsert=False):
+    async def update_member(self, query, mutation, upsert=False, **kwargs):
         if upsert:
             await self.barrier("upsert")
             # Unique _id comparison and $setOnInsert are one atomic model step.
@@ -72,7 +72,7 @@ class CreationHarness(CheckinHarness):
         return SimpleNamespace(matched_count=int(row is not None),
                                modified_count=int(row is not None))
 
-    async def update_many(self, query, mutation):
+    async def update_many(self, query, mutation, **kwargs):
         affected = 0
         for row in self.rows:
             if matches(row, query):
@@ -151,7 +151,7 @@ def test_member_first_withdrawal_gap_cannot_authorize_new_row(h):
         entered, release = asyncio.Event(), asyncio.Event()
         original = h.db.users.update_one.side_effect
 
-        async def delayed_user_mirror(query, mutation):
+        async def delayed_user_mirror(query, mutation, **kwargs):
             entered.set()
             await release.wait()
             return await original(query, mutation)
@@ -230,7 +230,7 @@ def test_concurrent_creation_converges_without_resetting_winner(h, duplicate_key
         atomic_upsert = h.db.members.update_one.side_effect
         calls = 0
 
-        async def interleaved(query, mutation, upsert=False):
+        async def interleaved(query, mutation, upsert=False, **kwargs):
             nonlocal calls
             if not upsert:
                 return await atomic_upsert(query, mutation, upsert)

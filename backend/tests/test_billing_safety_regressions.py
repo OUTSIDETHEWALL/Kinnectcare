@@ -149,6 +149,10 @@ async def test_restricted_welfare_ack_succeeds_without_publishing_routine_gps(se
     setup.monkeypatch.setattr(server, "db", setup.db)
     setup.monkeypatch.setattr(server, "push_to_family_group", AsyncMock())
     setup.monkeypatch.setattr(server, "deliver_welfare_response_notification", AsyncMock())
+    # A profile mirror alone cannot grant current account consent for SOS.
+    await setup.db.users.update_one({"id": "owner"}, {"$set": {
+        "location_sharing_enabled": True, "location_consent_generation": 0,
+    }})
     await setup.db.members.update_one({"id": "owner-profile"}, {"$set": {
         "name": "Synthetic Owner", "location_sharing_enabled": True,
         "owner_id": "owner", "age": 70, "phone": "", "gender": "", "role": "senior",
