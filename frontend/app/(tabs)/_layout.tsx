@@ -7,6 +7,7 @@ import { Tabs } from 'expo-router';
 // `../../src/KinnshipTabIcon` and share a single Kinnship-shield
 // outer frame so all three tabs feel like a matched set.
 import KinnshipTabIcon from '../../src/KinnshipTabIcon';
+import { useBillingBannerVisibility } from '../../src/BillingBannerVisibilityContext';
 import { Colors } from '../../src/theme';
 import { Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -16,17 +17,47 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 // the inactive state is still clearly branded.
 const KINNSHIP_INACTIVE = '#8FA697';
 
+export function getTabBarMetrics({
+  platformOS,
+  bottomInset,
+  bannerVisible,
+}: {
+  platformOS: string;
+  bottomInset: number;
+  bannerVisible: boolean;
+}) {
+  const safeBottom = Math.max(0, bottomInset);
+  if (bannerVisible) {
+    // BillingAccessBanner renders directly below RootNav and already absorbs
+    // the bottom system safe-area inset. Omit insets.bottom here so the tab
+    // bar sits directly above the banner with minimal intentional spacing
+    // while keeping >=48dp touch targets and unchanged icon/label sizes.
+    return platformOS === 'ios'
+      ? { height: 64, paddingTop: 6, paddingBottom: 8 }
+      : { height: 62, paddingTop: 6, paddingBottom: 6 };
+  }
+  const baseBottomPad = platformOS === 'ios' ? 28 : 10;
+  const baseHeight = platformOS === 'ios' ? 88 : 68;
+  return {
+    height: baseHeight + safeBottom,
+    paddingTop: 8,
+    paddingBottom: baseBottomPad + safeBottom,
+  };
+}
+
 export default function TabsLayout() {
   // On Android with edge-to-edge enabled, the system back/home bar overlays the
   // bottom of our app. Without inset-aware padding, our tab bar sits BEHIND
   // the system bar, making the Alerts tab unreachable. Read the safe-area
-  // inset and add it to the tab bar's bottom padding + height so the tabs
-  // always render above the system UI.
+  // inset and add it to the tab bar's bottom padding + height whenever the
+  // bottom BillingAccessBanner is not already absorbing that inset below us.
   const insets = useSafeAreaInsets();
-  const baseBottomPad = Platform.OS === 'ios' ? 28 : 10;
-  const bottomPad = baseBottomPad + insets.bottom;
-  const baseHeight = Platform.OS === 'ios' ? 88 : 68;
-  const height = baseHeight + insets.bottom;
+  const { bannerVisible } = useBillingBannerVisibility();
+  const { height, paddingTop, paddingBottom } = getTabBarMetrics({
+    platformOS: Platform.OS,
+    bottomInset: insets.bottom,
+    bannerVisible,
+  });
 
   return (
     <Tabs
@@ -38,8 +69,8 @@ export default function TabsLayout() {
           backgroundColor: Colors.surface,
           borderTopColor: Colors.border,
           height,
-          paddingTop: 8,
-          paddingBottom: bottomPad,
+          paddingTop,
+          paddingBottom,
         },
         tabBarLabelStyle: { fontSize: 12, fontWeight: '600' },
       }}

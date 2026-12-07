@@ -51,6 +51,7 @@ import { recordNativeStartupCheckpoint } from '../src/nativeStartupRecorder';
 import { captureEmailLink } from '../src/emailLinks';
 import { useGoogleBillingRecovery } from '../src/useGoogleBillingRecovery';
 import BillingAccessBanner from '../src/BillingAccessBanner';
+import { BillingBannerVisibilityProvider } from '../src/BillingBannerVisibilityContext';
 
 // This is the first executed JS-side checkpoint in the root bundle.
 recordNativeStartupCheckpoint('js_runtime_initialized');
@@ -1740,11 +1741,13 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <AuthProvider>
-        <StatusBar style="dark" />
-        <View style={{ flex: 1 }}>
-          <RootNav />
-          <BillingAccessBanner />
-        </View>
+        <BillingBannerVisibilityProvider>
+          <StatusBar style="dark" />
+          <View style={{ flex: 1 }}>
+            <RootNav />
+            <BillingAccessBanner />
+          </View>
+        </BillingBannerVisibilityProvider>
       </AuthProvider>
     </SafeAreaProvider>
   );

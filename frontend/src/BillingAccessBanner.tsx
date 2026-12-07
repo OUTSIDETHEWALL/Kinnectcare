@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { AppState, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from './AuthContext';
 import { api } from './api';
+import { useBillingBannerVisibility } from './BillingBannerVisibilityContext';
 import { Colors } from './theme';
 import type { TierBillingStatus } from './tierBilling';
 
@@ -43,6 +44,7 @@ export default function BillingAccessBanner() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width, fontScale } = useWindowDimensions();
+  const { setBannerVisible } = useBillingBannerVisibility();
   const [access, setAccess] = useState<{ account: string; value: Access } | null>(null);
   const visibleRoute = /^\/(dashboard|medications|alerts|family|settings|members)(\/|$)/.test(pathname);
   useEffect(() => {
@@ -75,8 +77,16 @@ export default function BillingAccessBanner() {
     });
     return () => { cancelled = true; clearTimeout(timer); listener.remove(); };
   }, [user?.id, visibleRoute, pathname]);
-  if (!visibleRoute || !user?.id || access?.account !== user.id) return null;
-  const message = accessMessage(access.value);
+  const message = visibleRoute && user?.id && access?.account === user.id
+    ? accessMessage(access.value)
+    : null;
+  const isVisible = Boolean(message);
+  useLayoutEffect(() => {
+    setBannerVisible(isVisible);
+  }, [isVisible, setBannerVisible]);
+  useLayoutEffect(() => () => {
+    setBannerVisible(false);
+  }, [setBannerVisible]);
   if (!message) return null;
   const stacked = width < 340 || fontScale >= 1.35;
   return (
