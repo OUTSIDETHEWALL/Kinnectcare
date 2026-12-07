@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AppState, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from './AuthContext';
@@ -20,7 +20,7 @@ export function validAccess(value: unknown): value is Access {
 
 export function accessMessage(access: Access): string | null {
   if (access.stage === 'courtesy') {
-    return `Full courtesy access ends ${new Date(access.courtesy_until!).toLocaleString()}. Review your plan before your account enters its safety-only protection period.`;
+    return `Full courtesy access ends ${new Date(access.courtesy_until!).toLocaleString()}. Safety-only protection follows.`;
   }
   if (access.stage === 'sos_only') {
     return `SOS-only protection until ${new Date(access.sos_until!).toLocaleString()}. Routine GPS sharing, medication/routine alerts and check-ins are paused. Use another care arrangement or restore your plan.`;
@@ -42,6 +42,7 @@ export default function BillingAccessBanner() {
   const pathname = usePathname();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { width, fontScale } = useWindowDimensions();
   const [access, setAccess] = useState<{ account: string; value: Access } | null>(null);
   const visibleRoute = /^\/(dashboard|medications|alerts|family|settings|members)(\/|$)/.test(pathname);
   useEffect(() => {
@@ -77,6 +78,7 @@ export default function BillingAccessBanner() {
   if (!visibleRoute || !user?.id || access?.account !== user.id) return null;
   const message = accessMessage(access.value);
   if (!message) return null;
+  const stacked = width < 340 || fontScale >= 1.35;
   return (
     <View
       accessibilityLiveRegion="polite"
@@ -86,14 +88,24 @@ export default function BillingAccessBanner() {
         borderTopWidth: 1,
         borderTopColor: Colors.border,
         paddingHorizontal: 14,
-        paddingTop: 12,
-        paddingBottom: Math.max(12, insets.bottom),
+        paddingTop: 10,
+        paddingBottom: Math.max(10, insets.bottom),
+        flexDirection: stacked ? 'column' : 'row',
+        alignItems: stacked ? 'stretch' : 'center',
+        justifyContent: 'space-between',
+        gap: stacked ? 8 : 12,
       }}
     >
       <Text
-        numberOfLines={3}
+        numberOfLines={stacked ? 4 : 3}
         accessibilityLabel={message}
-        style={{ color: Colors.textPrimary, fontSize: 14, lineHeight: 20 }}
+        style={{
+          flex: stacked ? undefined : 1,
+          flexShrink: 1,
+          color: Colors.textPrimary,
+          fontSize: 13.5,
+          lineHeight: 19,
+        }}
       >
         {message}
       </Text>
@@ -104,26 +116,28 @@ export default function BillingAccessBanner() {
         activeOpacity={0.84}
         onPress={() => router.push('/upgrade')}
         style={{
-          marginTop: 10,
-          width: '100%',
-          minHeight: 48,
+          width: stacked ? '100%' : 118,
+          minWidth: 112,
+          minHeight: 50,
           paddingVertical: 12,
-          paddingHorizontal: 16,
+          paddingHorizontal: 14,
           borderRadius: 10,
           backgroundColor: Colors.primary,
           alignItems: 'center',
           justifyContent: 'center',
+          flexShrink: 0,
         }}
       >
         <Text
+          numberOfLines={1}
           style={{
             color: Colors.surface,
-            fontSize: 17,
+            fontSize: 16,
             fontWeight: '700',
             textAlign: 'center',
           }}
         >
-          Review plan
+          Review
         </Text>
       </TouchableOpacity>
     </View>
