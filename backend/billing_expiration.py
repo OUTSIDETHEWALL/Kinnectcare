@@ -55,6 +55,7 @@ def project(previous, grants, snapshot, rules, *, account_id, app_id, environmen
         "episode": previous.get("episode"),
         "resume_at": previous.get("resume_at"),
         "restored_episode": previous.get("restored_episode"),
+        "restored_pending_id": previous.get("restored_pending_id"),
         "provider_grace": dict(previous.get("provider_grace") or {}),
         "last_coverage": previous.get("last_coverage"),
     }
@@ -75,7 +76,15 @@ def project(previous, grants, snapshot, rules, *, account_id, app_id, environmen
             prior_phase = phase(previous, at=current)
             if not prior_phase["full_access"]:
                 state["resume_at"] = wire(current)
-                state["restored_episode"] = (state["episode"] or {}).get("id") or prior_phase.get("pending_id")
+                if state["episode"]:
+                    state["restored_episode"] = state["episode"]["id"]
+                    state["restored_pending_id"] = None
+                else:
+                    # Normal renewals verified shortly after period_end never
+                    # had an expiration episode; only notify restoration if a
+                    # verification_pending interruption was actually issued.
+                    state["restored_episode"] = None
+                    state["restored_pending_id"] = prior_phase.get("pending_id")
         best = max(grants, key=lambda g: (PLANS[g.tier].member_limit, g.access_until))
         state["last_coverage"] = {
             "until": wire(best.access_until), "tier": best.tier,

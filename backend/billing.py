@@ -200,13 +200,13 @@ async def group_is_paid(db, family_group_id: Optional[str]) -> bool:
 
 
 async def get_member_limit_for_group(
-    db, user_doc: dict, free_limit: int = FREE_LIMIT_DEFAULT
+    db, user_doc: dict, free_limit: int = FREE_LIMIT_DEFAULT, *, group_paid: Optional[bool] = None
 ):
     """Returns int member limit for the user's family group (math.inf for paid)."""
     if is_paid(user_doc):
         return math.inf
     fgid = user_doc.get("family_group_id")
-    if fgid and await group_is_paid(db, fgid):
+    if fgid and (group_paid is True or (group_paid is None and await group_is_paid(db, fgid))):
         return math.inf
     if not fgid and is_paid(await refresh_for_access(db, user_doc)):
         return math.inf
@@ -424,9 +424,12 @@ async def resume_subscription(db, user_doc: dict, provider=None) -> dict:
 async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_DEFAULT, include_portal_url: bool = False) -> dict:
     # Resolve a formerly paid Google user's expired mirror BEFORE constructing
     # the response. This does not run in authentication or SOS handlers.
+    group_paid: Optional[bool] = None
     if not is_paid(user_doc):
         fgid = user_doc.get("family_group_id")
-        if fgid and await group_is_paid(db, fgid):
+        if fgid:
+            group_paid = await group_is_paid(db, fgid)
+        if fgid and group_paid:
             # The family may already have a valid independent Stripe grant.
             # Do not require Google to respond in that case. If this call
             # refreshed the Google purchaser, use its persisted new period.
@@ -513,10 +516,13 @@ async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_
         member_count = await db.members.count_documents({"family_group_id": fgid})
     else:
         member_count = await db.members.count_documents({"owner_id": user_doc["id"]})
-    limit = await get_member_limit_for_group(db, user_doc, free_limit)
+    limit = await get_member_limit_for_group(db, user_doc, free_limit, group_paid=group_paid)
     # If the group is paid (someone else paid), reflect that.
-    if plan == "free" and fgid and await group_is_paid(db, fgid):
-        plan = "family_plan"
+    if plan == "free" and fgid:
+        if group_paid is None:
+            group_paid = await group_is_paid(db, fgid)
+        if group_paid:
+            plan = "family_plan"
     members_remaining: Optional[int]
     if limit == math.inf:
         members_remaining = None
@@ -621,7 +627,7 @@ async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_
             plan_label="Annual Plan" if google_sub.get("interval") == "year" else "Monthly Plan",
         )
     import tier_billing_runtime as tiers
-    tier_status = await tiers.status(db, user_doc["id"])
+    tier_status = await tiers.status(db, user_doc["id"], refresh_legacy_group=group_paid is None)
     if tier_status is not None:
         payload["silver_gold"] = tier_status
         limit = tier_status["member_limit"]
