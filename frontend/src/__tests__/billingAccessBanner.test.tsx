@@ -77,7 +77,10 @@ test('courtesy banner preserves courtesy dates and renders accessible Review pla
   let tree: ReturnType<typeof TestRenderer.create>;
   await act(async () => { tree = TestRenderer.create(<BillingAccessBanner />); });
   const banner = tree!.root.findByProps({ testID: 'billing-access-banner' });
-  expect(JSON.stringify(tree!.toJSON())).toContain('Full courtesy access ends');
+  const rendered = JSON.stringify(tree!.toJSON());
+  expect(rendered).toContain('Full courtesy access ends');
+  expect(rendered).toContain('safety-only protection period');
+  expect(rendered.toLowerCase()).not.toContain('permanent free');
   expect(banner.findByProps({ testID: 'billing-access-review-plan' })).toBeTruthy();
   act(() => tree!.unmount());
 });

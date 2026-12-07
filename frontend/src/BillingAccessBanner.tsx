@@ -20,7 +20,7 @@ export function validAccess(value: unknown): value is Access {
 
 export function accessMessage(access: Access): string | null {
   if (access.stage === 'courtesy') {
-    return `Full courtesy access ends ${new Date(access.courtesy_until!).toLocaleString()}. Review your plan and the upcoming safety-only period. Permanent free allowances remain protected.`;
+    return `Full courtesy access ends ${new Date(access.courtesy_until!).toLocaleString()}. Review your plan before your account enters its safety-only protection period.`;
   }
   if (access.stage === 'sos_only') {
     return `SOS-only protection until ${new Date(access.sos_until!).toLocaleString()}. Routine GPS sharing, medication/routine alerts and check-ins are paused. Use another care arrangement or restore your plan.`;
