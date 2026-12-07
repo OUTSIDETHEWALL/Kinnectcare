@@ -97,6 +97,13 @@ def project(previous, grants, snapshot, rules, *, account_id, app_id, environmen
     for sub in snapshot[0]:
         product = snapshot[2].get(sub.get("product_id"), {})
         rule = by_product.get(product.get("store_identifier"))
+        entitlement_items = (sub.get("entitlements") or {}).get("items", [])
+        if not isinstance(entitlement_items, list):
+            continue
+        entitlement_ids = {
+            item.get("id") for item in entitlement_items
+            if isinstance(item, dict)
+        }
         if (
             rule is None or product.get("app_id") != app_id
             or sub.get("store") != "play_store" or sub.get("environment") != environment
@@ -105,10 +112,9 @@ def project(previous, grants, snapshot, rules, *, account_id, app_id, environmen
             or sub.get("ownership") != "purchased"
             or sub.get("status") != "expired" or sub.get("gives_access") is not False
             or not isinstance(sub.get("id"), str) or not sub["id"]
-            or rule.entitlement_id not in {
-                item.get("id") for item in (sub.get("entitlements") or {}).get("items", [])
-                if isinstance(item, dict)
-            }
+            # RevenueCat API v2 clears entitlements.items to [] once a
+            # subscription expires; if items are present, still enforce match.
+            or (entitlement_items and rule.entitlement_id not in entitlement_ids)
         ):
             continue
         end = millis(sub.get("ends_at"))

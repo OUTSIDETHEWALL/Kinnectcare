@@ -340,3 +340,51 @@ async def test_purchase_owner_batch_rolls_back_atomically_when_family_commit_abo
     after_user = await setup.db.users.find_one({"id": "owner"})
     assert after_user.get("tier_billing_v1") == before_user.get("tier_billing_v1")
     assert after_user.get("google_subscription") == before_user.get("google_subscription")
+
+
+@pytest.mark.asyncio
+async def test_expired_sandbox_silver_with_empty_rc_entitlements_allows_repurchase(isolated):
+    import billing_expiration as expiry
+    await activate(isolated)
+    # Step 1: Active Silver sandbox subscription verified.
+    active_data = evidence(isolated)
+    await google.reconcile(
+        isolated.db, "owner",
+        SimpleNamespace(snapshot=AsyncMock(return_value=active_data)),
+        environment="sandbox",
+    )
+    active_status = await tiers.status(isolated.db, "owner", refresh_expired=False)
+    assert active_status["tier"] == "silver"
+    assert active_status["can_purchase"] is False
+
+    # Step 2: Subscription expires in RevenueCat v2 (entitlements.items == []).
+    expired_at = isolated.at + timedelta(days=30)
+    isolated.monkeypatch.setattr(tiers, "now", lambda: expired_at + timedelta(minutes=5))
+    isolated.monkeypatch.setattr(google, "now", lambda: expired_at + timedelta(minutes=5))
+    expired_data = evidence(isolated)
+    expired_data[0][0].update(
+        status="expired",
+        gives_access=False,
+        ends_at=expired_at.timestamp() * 1000,
+        entitlements={"items": []},
+    )
+    expired_data[1].clear()
+    await google.reconcile(
+        isolated.db, "owner",
+        SimpleNamespace(snapshot=AsyncMock(return_value=expired_data)),
+        environment="sandbox",
+    )
+    saved = await isolated.db.users.find_one({"id": "owner"})
+    mirror = saved["tier_billing_v1"]["sandbox"]
+    assert mirror["grants"] == []
+    assert mirror["expiration"]["episode"] is not None
+    assert mirror["expiration"]["episode"]["paid_courtesy"] is True
+
+    # Step 3: Family enters 7-day courtesy and owner can repurchase in-app.
+    status_after = await tiers.status(isolated.db, "owner", refresh_expired=False)
+    assert status_after["financial_state"] == "courtesy"
+    assert status_after["can_purchase"] is True
+    access = await expiry.family_access(
+        isolated.db, saved["family_group_id"], at=expired_at + timedelta(minutes=5),
+    )
+    assert access["stage"] == "courtesy" and access["full_access"] is True and access["new_sos"] is True

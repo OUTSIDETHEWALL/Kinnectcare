@@ -182,3 +182,70 @@ def test_unconfirmed_provider_result_does_not_shorten_paid_dates_or_extend_them_
     pending = expiry.phase(unknown, at=AT + timedelta(days=2))
     assert not pending["full_access"] and pending["new_sos"]
     assert not expiry.phase(unknown, at=AT + timedelta(days=15))["new_sos"]
+
+
+def test_real_revenuecat_v2_expired_payload_with_empty_entitlements_establishes_courtesy_episode():
+    # Live RevenueCat API v2 returns entitlements.items == [] once expired.
+    rc_v2_expired = evidence(
+        auto_renewal_status="will_not_renew",
+        current_period_ends_at=AT.timestamp() * 1000,
+        entitlements={"items": []},
+    )
+    state = project(paid(), snapshot=rc_v2_expired, at=AT + timedelta(minutes=5))
+    ep = state["episode"]
+    assert ep is not None
+    assert ep["subscription_id"] == "sub"
+    assert ep["tier"] == "silver"
+    assert ep["paid_courtesy"] is True
+    assert expiry.instant(ep["courtesy_until"]) == AT + timedelta(days=7)
+    assert expiry.instant(ep["sos_until"]) == AT + timedelta(days=14)
+    assert expiry.phase(state, at=AT + timedelta(days=6))["stage"] == "courtesy"
+    assert expiry.phase(state, at=AT + timedelta(days=10))["stage"] == "sos_only"
+    assert expiry.phase(state, at=AT + timedelta(days=15))["stage"] == "restricted"
+
+
+@pytest.mark.parametrize("changes", [
+    {"entitlements": {"items": [{"id": "ent_wrong"}]}},
+    {"entitlements": {"items": ["not-a-dict"]}},
+    {"entitlements": {"items": "not-a-list"}},
+    {"status": "active", "gives_access": True, "entitlements": {"items": []}},
+    {"status": "canceled", "entitlements": {"items": []}},
+    {"environment": "sandbox", "entitlements": {"items": []}},
+    {"ownership": "family_shared", "entitlements": {"items": []}},
+    {"customer_id": "another-person", "entitlements": {"items": []}},
+    {"original_customer_id": "another-person", "entitlements": {"items": []}},
+    {"ends_at": (AT + timedelta(days=1)).timestamp() * 1000, "entitlements": {"items": []}},
+    {"grace_period_ends_at": (AT + timedelta(days=1)).timestamp() * 1000, "entitlements": {"items": []}},
+])
+def test_empty_or_mismatched_entitlements_still_enforce_all_expiration_security_checks(changes):
+    assert project(paid(), snapshot=evidence(**changes))["episode"] is None
+
+
+def test_wrong_product_or_app_with_empty_entitlements_cannot_create_episode():
+    subs, ents, products = evidence(entitlements={"items": []})
+    wrong_app = (subs, ents, {"product": {"app_id": "wrong-app", "store_identifier": "synthetic:monthly"}})
+    wrong_product = (subs, ents, {"product": {"app_id": "app", "store_identifier": "unreviewed:monthly"}})
+    assert project(paid(), snapshot=wrong_app)["episode"] is None
+    assert project(paid(), snapshot=wrong_product)["episode"] is None
+
+
+def test_active_tier_grants_still_require_linked_entitlement_and_never_grant_on_expired():
+    from tier_billing_grants import project_google_tiers
+    purchaser = {"id": "u1", "family_group_id": "f1", "google_billing_id": "opaque-owner"}
+    # Active subscription missing entitlement link still yields zero grants.
+    active_empty_ent = evidence(
+        status="active", gives_access=True,
+        ends_at=(AT + timedelta(days=30)).timestamp() * 1000,
+        entitlements={"items": []},
+    )
+    assert project_google_tiers(
+        purchaser, active_empty_ent[0],
+        [{"entitlement_id": "ent_silver", "expires_at": (AT + timedelta(days=30)).timestamp() * 1000}],
+        active_empty_ent[2], RULES, app_id="app", environment="production", at=AT,
+    ) == ()
+    # Expired subscription with empty entitlements never yields paid grants.
+    expired_empty_ent = evidence(entitlements={"items": []})
+    assert project_google_tiers(
+        purchaser, expired_empty_ent[0], [], expired_empty_ent[2], RULES,
+        app_id="app", environment="production", at=AT,
+    ) == ()
