@@ -166,11 +166,79 @@ test('tier plans use the explicitly mapped offering and localized SDK prices, no
 test('tier purchase rebinds and revalidates the exact package, then returns only backend verification', async () => {
   const packages = tierCatalog();
   const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  mockPost.mockClear();
   const result = await subject.purchaseGoogleTierPlan('gold_year', 'buyer', () => 'buyer', displayed[3].checkoutQuote);
+  expect(mockPost.mock.calls.filter(c => c[0] === '/billing/tiers/reconcile')).toHaveLength(0);
+  expect(mockPost.mock.calls.filter(c => c[0] === '/billing/google/identity')).toHaveLength(1);
+  expect(mockSDK.invalidateCustomerInfoCache).toHaveBeenCalledTimes(1);
+  expect(mockSDK.getCustomerInfo).toHaveBeenCalledTimes(1);
   expect(mockSDK.purchaseSubscriptionOption).toHaveBeenCalledWith(packages[3].product.subscriptionOptions[0]);
   expect(mockSDK.purchasePackage).not.toHaveBeenCalled();
   expect(result).toEqual(backendStatus);
   expect(mockPost).toHaveBeenLastCalledWith('/billing/google/reconcile', {});
+});
+
+test('expired-subscription repurchase skips redundant pre-checkout reconcile while preserving fresh customer-info verification', async () => {
+  const packages = tierCatalog();
+  const expiredSilverGold = {
+    available: true, can_purchase: true, can_replace: false, owns_subscription: true,
+    requires_review: false, replacement_source: null, offering_id: 'tiers',
+    products: packages.map(p => ({
+      tier: p.identifier.startsWith('silver') ? 'silver' : 'gold',
+      period: p.identifier.endsWith('month') ? 'month' : 'year',
+      package_id: p.identifier, store_identifier: p.product.identifier,
+    })),
+  };
+  mockPost.mockImplementation(async (url: string) => ({
+    data: url.endsWith('identity') ? { ...binding, can_purchase: false, silver_gold: expiredSilverGold } : backendStatus,
+  }));
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  mockPost.mockClear();
+  const result = await subject.purchaseGoogleTierPlan('silver_month', 'buyer', () => 'buyer', displayed[0].checkoutQuote);
+  expect(mockPost.mock.calls.filter(c => c[0] === '/billing/tiers/reconcile')).toHaveLength(0);
+  expect(mockPost.mock.calls.filter(c => c[0] === '/billing/google/identity')).toHaveLength(1);
+  expect(mockSDK.invalidateCustomerInfoCache).toHaveBeenCalledTimes(1);
+  expect(mockSDK.getCustomerInfo).toHaveBeenCalledTimes(1);
+  expect(mockSDK.purchaseSubscriptionOption).toHaveBeenCalledWith(packages[0].product.subscriptionOptions[0]);
+  expect(mockPost).toHaveBeenLastCalledWith('/billing/google/reconcile', {});
+  expect(result).toEqual(backendStatus);
+
+  // An active store subscription still blocks repurchase even when pre-checkout reconcile is skipped.
+  mockSDK.purchaseSubscriptionOption.mockClear();
+  mockSDK.getCustomerInfo.mockResolvedValueOnce({ activeSubscriptions: ['synthetic_silver:month'] });
+  await expect(subject.purchaseGoogleTierPlan('silver_month', 'buyer', () => 'buyer', displayed[0].checkoutQuote))
+    .rejects.toThrow('existing purchase');
+  expect(mockSDK.purchaseSubscriptionOption).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['owns_subscription without can_purchase', { can_purchase: false, can_replace: false, owns_subscription: true, requires_review: false }],
+  ['requires_review flagged', { can_purchase: true, can_replace: false, owns_subscription: false, requires_review: true }],
+  ['verification_pending stage', { can_purchase: true, can_replace: false, owns_subscription: true, requires_review: false, billing_access: { stage: 'verification_pending', full_access: false, new_sos: false } }],
+] as const)('uncertain eligibility (%s) still runs pre-checkout reconcile and second identity bind', async (_label, overrides) => {
+  const packages = tierCatalog();
+  const baseProducts = packages.map(p => ({
+    tier: p.identifier.startsWith('silver') ? 'silver' : 'gold',
+    period: p.identifier.endsWith('month') ? 'month' : 'year',
+    package_id: p.identifier, store_identifier: p.product.identifier,
+  }));
+  const initialSilverGold = { available: true, offering_id: 'tiers', products: baseProducts, ...overrides };
+  const resolvedSilverGold = { available: true, can_purchase: true, can_replace: false, owns_subscription: true, requires_review: false, offering_id: 'tiers', products: baseProducts };
+  let reconciled = false;
+  mockPost.mockImplementation(async (url: string) => {
+    if (url === '/billing/tiers/reconcile') { reconciled = true; return { data: backendStatus }; }
+    return {
+      data: url.endsWith('identity')
+        ? { ...binding, can_purchase: false, silver_gold: reconciled ? resolvedSilverGold : initialSilverGold }
+        : backendStatus,
+    };
+  });
+  const displayed = await subject.loadGoogleTierPlans('buyer', () => 'buyer');
+  mockPost.mockClear();
+  await subject.purchaseGoogleTierPlan('silver_month', 'buyer', () => 'buyer', displayed[0].checkoutQuote);
+  expect(mockPost.mock.calls.filter(c => c[0] === '/billing/tiers/reconcile')).toHaveLength(1);
+  expect(mockPost.mock.calls.filter(c => c[0] === '/billing/google/identity')).toHaveLength(2);
+  expect(mockSDK.purchaseSubscriptionOption).toHaveBeenCalledWith(packages[0].product.subscriptionOptions[0]);
 });
 
 test('eligible standard trial is purchased explicitly rather than the longest available promotion', async () => {
