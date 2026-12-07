@@ -21,7 +21,7 @@ import httpx
 import billing_environment as environments
 from fastapi import HTTPException
 from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 log = logging.getLogger(__name__)
 
@@ -360,20 +360,40 @@ async def reconcile(db, user_id, client=None, access_observation=None, *, enviro
                 )
                 purchase_chains.update(tier_chains)
                 tier_context["has_purchase"] = bool(tier_chains)
-            for chain in sorted(purchase_chains):
-                key = hashlib.sha256((config["REVENUECAT_GOOGLE_APP_ID"] + ":" +
-                                      environment + ":" + chain).encode()).hexdigest()
-                try:
-                    await database.google_purchase_owners.update_one(
-                        {"_id": key}, {"$setOnInsert": {
-                            "user_id": user_id, "created_at": now(), "environment": environment,
-                        }}, upsert=True,
+            if purchase_chains:
+                prefix = config["REVENUECAT_GOOGLE_APP_ID"] + ":" + environment + ":"
+                keys = [
+                    hashlib.sha256((prefix + chain).encode()).hexdigest()
+                    for chain in sorted(purchase_chains)
+                ]
+                existing = {
+                    doc["_id"]: doc.get("user_id")
+                    async for doc in database.google_purchase_owners.find(
+                        {"_id": {"$in": keys}}, {"_id": 1, "user_id": 1},
                     )
-                except DuplicateKeyError:
-                    pass
-                owner = await database.google_purchase_owners.find_one({"_id": key})
-                if not owner or owner["user_id"] != user_id:
+                }
+                if any(existing[key] != user_id for key in keys if key in existing):
                     raise HTTPException(409, "Purchase is already bound to another account")
+                missing = [key for key in keys if key not in existing]
+                if missing:
+                    created = now()
+                    docs = [
+                        {"_id": key, "user_id": user_id, "created_at": created, "environment": environment}
+                        for key in missing
+                    ]
+                    try:
+                        await database.google_purchase_owners.insert_many(docs, ordered=True)
+                    except DuplicateKeyError as exc:
+                        if exc.has_error_label("TransientTransactionError"):
+                            raise
+                        raise HTTPException(409, "Purchase is already bound to another account") from None
+                    except BulkWriteError as exc:
+                        if exc.has_error_label("TransientTransactionError"):
+                            raise
+                        errors = (exc.details or {}).get("writeErrors") or []
+                        if errors and all(err.get("code") == 11000 for err in errors):
+                            raise HTTPException(409, "Purchase is already bound to another account") from None
+                        raise
             if tier_context is not None:
                 await tiers.persist_verification(
                     database, fresh, tier_context, tier_grants, config, at=observed_at,
