@@ -200,6 +200,13 @@ export function loadGoogleTierPlans(userId: string, current: () => string | unde
   });
 }
 
+function needsPreCheckoutTierReconcile(status: TierBillingStatus | undefined): boolean {
+  if (!status) return false;
+  if (status.can_replace || status.replacement_source) return true;
+  if (status.requires_review || status.billing_access?.stage === 'verification_pending') return true;
+  return Boolean(status.owns_subscription && !status.can_purchase);
+}
+
 export function purchaseGoogleTierPlan(
   packageId: string, userId: string, current: () => string | undefined,
   displayedQuote?: TierCheckoutQuote,
@@ -211,8 +218,9 @@ export function purchaseGoogleTierPlan(
     } as BillingStatus)) {
       throw new Error('This purchase is not currently authorized. No purchase was started.');
     }
-    if (context.binding.silver_gold?.can_replace || context.binding.silver_gold?.owns_subscription) {
-      // Manual plan changes require a fresh authoritative provider observation.
+    if (needsPreCheckoutTierReconcile(context.binding.silver_gold)) {
+      // Manual plan changes or uncertain subscription states require a fresh
+      // authoritative provider observation before opening native checkout.
       // Never put this call in authentication, SOS or location tracking.
       await api.post('/billing/tiers/reconcile', {});
       context.check();
