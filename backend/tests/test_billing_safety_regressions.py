@@ -209,3 +209,134 @@ async def test_restricted_welfare_ack_succeeds_without_publishing_routine_gps(se
         with pytest.raises(HTTPException) as denied:
             await server.update_member_location("owner-profile", location, current)
         assert denied.value.status_code == 402
+
+
+def _multi_subscription_snapshot(setup, count, *, start_index=0):
+    base_subs, base_ents, base_prods = snapshot(setup)
+    subs = []
+    for idx in range(start_index, start_index + count):
+        row = copy.deepcopy(base_subs[0])
+        row["id"] = f"sub_hist_{idx}"
+        row["store_subscription_identifier"] = f"GPA.hist-{idx:04d}..1"
+        if idx < count - 1:
+            row["status"] = "expired"
+            row["gives_access"] = False
+            row["ends_at"] = (setup.at - timedelta(days=5 + idx)).timestamp() * 1000
+        subs.append(row)
+    return subs, base_ents, base_prods
+
+
+class _PinnedCollectionDB:
+    """Pin one Motor collection instance so spies intercept SessionDatabase calls."""
+
+    def __init__(self, db, name, collection):
+        self._db, self._name, self._collection = db, name, collection
+
+    def __getitem__(self, name):
+        return self._collection if name == self._name else self._db[name]
+
+    def __getattr__(self, name):
+        if name == self._name:
+            return self._collection
+        return getattr(self._db, name)
+
+
+@pytest.mark.asyncio
+async def test_purchase_owner_batch_reuses_existing_and_inserts_only_missing(setup):
+    from unittest.mock import patch
+
+    # Seed 4 historical subscriptions (8 ownership keys).
+    initial = _multi_subscription_snapshot(setup, 4)
+    await google.reconcile(setup.db, "owner", SimpleNamespace(snapshot=AsyncMock(return_value=initial)))
+    seeded = await setup.db.google_purchase_owners.find({}).sort("_id").to_list(20)
+    assert len(seeded) == 8
+
+    # Re-reconcile all 4 existing subscriptions: 1 bulk find, 0 writes, rows unchanged.
+    col = setup.db.google_purchase_owners
+    pinned = _PinnedCollectionDB(setup.db, "google_purchase_owners", col)
+    with (
+        patch.object(col, "find", wraps=col.find) as find_spy,
+        patch.object(col, "insert_many", wraps=col.insert_many) as insert_spy,
+        patch.object(col, "update_one", wraps=col.update_one) as update_spy,
+        patch.object(col, "find_one", wraps=col.find_one) as find_one_spy,
+    ):
+        await google.reconcile(pinned, "owner", SimpleNamespace(snapshot=AsyncMock(return_value=initial)))
+        assert find_spy.call_count == 1
+        assert insert_spy.call_count == 0
+        assert update_spy.call_count == 0
+        assert find_one_spy.call_count == 0
+    assert await setup.db.google_purchase_owners.find({}).sort("_id").to_list(20) == seeded
+
+    # Add 1 new subscription (2 missing keys alongside the 8 existing keys):
+    # 1 bulk find + 1 batched insert_many of only the 2 missing keys.
+    expanded = _multi_subscription_snapshot(setup, 5)
+    with (
+        patch.object(col, "find", wraps=col.find) as find_spy,
+        patch.object(col, "insert_many", wraps=col.insert_many) as insert_spy,
+    ):
+        await google.reconcile(pinned, "owner", SimpleNamespace(snapshot=AsyncMock(return_value=expanded)))
+        assert find_spy.call_count == 1
+        assert insert_spy.call_count == 1
+        inserted_docs = insert_spy.call_args.args[0]
+        assert len(inserted_docs) == 2
+        assert all(doc["user_id"] == "owner" and doc["environment"] == "production" for doc in inserted_docs)
+    assert await setup.db.google_purchase_owners.count_documents({"user_id": "owner"}) == 10
+
+
+@pytest.mark.asyncio
+async def test_purchase_owner_batch_rejects_cross_account_conflict_without_partial_writes(setup):
+    import hashlib
+    from pymongo.errors import BulkWriteError
+    from unittest.mock import patch
+
+    data = _multi_subscription_snapshot(setup, 2)
+    # Pre-bind one chain to another account.
+    conflict_key = hashlib.sha256(b"app_test:production:subscription:sub_hist_0").hexdigest()
+    await setup.db.google_purchase_owners.insert_one({
+        "_id": conflict_key, "user_id": "other-user", "created_at": setup.at, "environment": "production",
+    })
+    before_user = await setup.db.users.find_one({"id": "owner"})
+
+    with pytest.raises(HTTPException) as conflict:
+        await google.reconcile(setup.db, "owner", SimpleNamespace(snapshot=AsyncMock(return_value=data)))
+    assert conflict.value.status_code == 409
+    assert "another account" in conflict.value.detail
+    # None of the other missing chains were inserted and no billing mirror was written.
+    rows = await setup.db.google_purchase_owners.find({}).to_list(20)
+    assert [row["_id"] for row in rows] == [conflict_key]
+    after_user = await setup.db.users.find_one({"id": "owner"})
+    assert after_user.get("tier_billing_v1") == before_user.get("tier_billing_v1")
+
+    # Concurrent duplicate-key race during insert_many also maps cleanly to HTTP 409.
+    await setup.db.google_purchase_owners.delete_many({})
+    await setup.db.users.update_one({"id": "owner"}, {"$unset": {
+        google.environments.paths("production")["retry"]: "",
+    }})
+    col = setup.db.google_purchase_owners
+    pinned = _PinnedCollectionDB(setup.db, "google_purchase_owners", col)
+    dup_error = BulkWriteError({"writeErrors": [{"index": 0, "code": 11000, "errmsg": "E11000 duplicate key"}]})
+    with patch.object(col, "insert_many", AsyncMock(side_effect=dup_error)):
+        with pytest.raises(HTTPException) as race_conflict:
+            await google.reconcile(pinned, "owner", SimpleNamespace(snapshot=AsyncMock(return_value=data)))
+    assert race_conflict.value.status_code == 409
+    assert "another account" in race_conflict.value.detail
+    assert await setup.db.google_purchase_owners.count_documents({}) == 0
+
+
+@pytest.mark.asyncio
+async def test_purchase_owner_batch_rolls_back_atomically_when_family_commit_aborts(setup):
+    data = _multi_subscription_snapshot(setup, 3)
+    before_user = await setup.db.users.find_one({"id": "owner"})
+    setup.monkeypatch.setattr(
+        tiers, "persist_verification",
+        AsyncMock(side_effect=HTTPException(409, "Simulated abort after batched owner insert")),
+    )
+
+    with pytest.raises(HTTPException) as aborted:
+        await google.reconcile(setup.db, "owner", SimpleNamespace(snapshot=AsyncMock(return_value=data)))
+    assert aborted.value.status_code == 409
+    # All 6 batched owner inserts inside the transaction must roll back cleanly.
+    assert await setup.db.google_purchase_owners.count_documents({}) == 0
+    after_user = await setup.db.users.find_one({"id": "owner"})
+    assert after_user.get("tier_billing_v1") == before_user.get("tier_billing_v1")
+    assert after_user.get("google_subscription") == before_user.get("google_subscription")
