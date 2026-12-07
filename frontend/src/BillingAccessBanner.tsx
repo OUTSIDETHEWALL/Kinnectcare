@@ -78,11 +78,53 @@ export default function BillingAccessBanner() {
   const message = accessMessage(access.value);
   if (!message) return null;
   return (
-    <View accessibilityLiveRegion="polite" testID="billing-access-banner"
-      style={{ backgroundColor: Colors.tertiary, padding: 12, paddingBottom: Math.max(12, insets.bottom) }}>
-      <Text numberOfLines={2} accessibilityLabel={message} style={{ color: Colors.textPrimary }}>{message}</Text>
-      <TouchableOpacity accessibilityRole="button" onPress={() => router.push('/upgrade')}>
-        <Text style={{ color: Colors.primary, fontWeight: '700', paddingTop: 8 }}>Review plan</Text>
+    <View
+      accessibilityLiveRegion="polite"
+      testID="billing-access-banner"
+      style={{
+        backgroundColor: Colors.tertiary,
+        borderTopWidth: 1,
+        borderTopColor: Colors.border,
+        paddingHorizontal: 14,
+        paddingTop: 12,
+        paddingBottom: Math.max(12, insets.bottom),
+      }}
+    >
+      <Text
+        numberOfLines={3}
+        accessibilityLabel={message}
+        style={{ color: Colors.textPrimary, fontSize: 14, lineHeight: 20 }}
+      >
+        {message}
+      </Text>
+      <TouchableOpacity
+        testID="billing-access-review-plan"
+        accessibilityRole="button"
+        accessibilityLabel="Review plan"
+        activeOpacity={0.84}
+        onPress={() => router.push('/upgrade')}
+        style={{
+          marginTop: 10,
+          width: '100%',
+          minHeight: 48,
+          paddingVertical: 12,
+          paddingHorizontal: 16,
+          borderRadius: 10,
+          backgroundColor: Colors.primary,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <Text
+          style={{
+            color: Colors.surface,
+            fontSize: 17,
+            fontWeight: '700',
+            textAlign: 'center',
+          }}
+        >
+          Review plan
+        </Text>
       </TouchableOpacity>
     </View>
   );
