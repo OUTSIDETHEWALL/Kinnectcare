@@ -2553,8 +2553,8 @@ async def create_member(data: FamilyMemberCreate, current=Depends(get_current_us
                     "paywall": True,
                     "code": "member_limit_reached",
                     "message": (
-                        f"Free plan allows up to {int(limit)} family members. "
-                        "Upgrade to the Family Plan for unlimited members."
+                        f"Your current plan allows up to {int(limit)} family members. "
+                        "Upgrade to Silver (up to 3 people) or Gold (up to 9 people) to add more members."
                     ),
                     "current": existing,
                     "limit": int(limit),
