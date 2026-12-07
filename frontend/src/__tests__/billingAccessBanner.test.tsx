@@ -50,8 +50,35 @@ test('shows a protected-route notice and a review path without blocking the app'
   let tree: ReturnType<typeof TestRenderer.create>;
   await act(async () => { tree = TestRenderer.create(<BillingAccessBanner />); });
   expect(tree!.root.findByProps({ testID: 'billing-access-banner' })).toBeTruthy();
-  act(() => tree!.root.findByProps({ accessibilityRole: 'button' }).props.onPress());
+  const button = tree!.root.findByProps({ testID: 'billing-access-review-plan' });
+  expect(button.props.accessibilityRole).toBe('button');
+  expect(button.props.style.width).toBe('100%');
+  expect(button.props.style.minHeight).toBeGreaterThanOrEqual(48);
+  expect(button.props.style.height).toBeUndefined();
+  expect(button.props.style.backgroundColor).toBe('#1B5E35');
+  const label = button.findByType('Text');
+  expect(label.props.children).toBe('Review plan');
+  expect(label.props.style.color).toBe('#FFFFFF');
+  expect(label.props.style.fontWeight).toBe('700');
+  expect(label.props.style.fontSize).toBeGreaterThanOrEqual(16);
+  expect(label.props.style.fontSize).toBeLessThanOrEqual(18);
+  act(() => button.props.onPress());
   expect(mockPush).toHaveBeenCalledWith('/upgrade');
+  act(() => tree!.unmount());
+});
+
+test('courtesy banner preserves courtesy dates and renders accessible Review plan button', async () => {
+  const courtesyUntil = '2026-12-14T20:25:36.643Z';
+  const sosUntil = '2026-12-21T20:25:36.643Z';
+  (api.get as jest.Mock).mockResolvedValue({ data: {
+    account_id: 'account', stage: 'courtesy', full_access: true, new_sos: true,
+    courtesy_until: courtesyUntil, sos_until: sosUntil,
+  } });
+  let tree: ReturnType<typeof TestRenderer.create>;
+  await act(async () => { tree = TestRenderer.create(<BillingAccessBanner />); });
+  const banner = tree!.root.findByProps({ testID: 'billing-access-banner' });
+  expect(JSON.stringify(tree!.toJSON())).toContain('Full courtesy access ends');
+  expect(banner.findByProps({ testID: 'billing-access-review-plan' })).toBeTruthy();
   act(() => tree!.unmount());
 });
 
