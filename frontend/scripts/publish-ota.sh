@@ -163,49 +163,98 @@ hdr "Step 1 — .env.production file"
 # reference in the bundle.
 
 if [[ ! -f "$ENV_FILE" ]]; then
-  fail ".env.production not found: ${ENV_FILE}\n\n   Create it:\n     echo 'EXPO_PUBLIC_BACKEND_URL=https://${EXPECTED_DOMAIN}' \\\n          > frontend/.env.production"
+  fail ".env.production not found: ${ENV_FILE}\n\n   Create it with all production EXPO_PUBLIC_* variables matching frontend/eas.json."
 fi
 ok ".env.production exists"
 
+REQUIRED_PUBLIC_VARS=(
+  "EXPO_PUBLIC_BACKEND_URL"
+  "EXPO_PUBLIC_GOOGLE_MAPS_API_KEY"
+  "EXPO_PUBLIC_GOOGLE_BILLING_ENABLED"
+  "EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED"
+  "EXPO_PUBLIC_REVENUECAT_ANDROID_API_KEY"
+)
+
+for VAR_NAME in "${REQUIRED_PUBLIC_VARS[@]}"; do
+  FILE_VAL=$(grep -E "^${VAR_NAME}=" "$ENV_FILE" \
+             | head -1 | cut -d'=' -f2- | tr -d '[:space:]')
+  if [[ -z "$FILE_VAL" ]]; then
+    fail "${VAR_NAME} not found or empty in ${ENV_FILE}.\n\n   All five production EXPO_PUBLIC_* variables must be present and match frontend/eas.json."
+  fi
+done
+
 FILE_URL=$(grep -E '^EXPO_PUBLIC_BACKEND_URL=' "$ENV_FILE" \
            | head -1 | cut -d'=' -f2- | tr -d '[:space:]')
-
-if [[ -z "$FILE_URL" ]]; then
-  fail "EXPO_PUBLIC_BACKEND_URL not found in ${ENV_FILE}\n\n   Add:\n     EXPO_PUBLIC_BACKEND_URL=https://${EXPECTED_DOMAIN}"
-fi
-ok "EXPO_PUBLIC_BACKEND_URL = ${FILE_URL}"
+ok "All 5 required EXPO_PUBLIC_* entries present in .env.production (backend: ${FILE_URL})"
 
 # ═════════════════════════════════════════════════════════════
-hdr "Step 2 — @expo/env file-load verification"
+hdr "Step 2 — @expo/env file-load & eas.json parity verification"
 # ═════════════════════════════════════════════════════════════
 # WHY: The file existing is necessary but not sufficient.
 # @expo/env must successfully parse it with NODE_ENV=production
 # so it loads .env.production. We call parseProjectEnv() which
 # returns ONLY file-sourced values (never shell env), giving us
 # the same input that babel-preset-expo will receive at bundle
-# time. If this check passes, the URL WILL be inlined correctly.
+# time, and fail closed if any billing/public variable is absent,
+# disabled, malformed, or inconsistent with eas.json build.production.env.
 
 warn "Calling @expo/env parseProjectEnv (NODE_ENV=production) ..."
 PARSED_URL=$(cd "$FRONTEND_DIR" && NODE_ENV=production node -e "
   try {
     const { parseProjectEnv } = require('@expo/env');
+    const eas = require('./eas.json');
+    const prodEnv = eas?.build?.production?.env || {};
     const result = parseProjectEnv(process.cwd());
-    const url = result.env['EXPO_PUBLIC_BACKEND_URL'];
-    process.stdout.write(url || '');
+    const env = result.env || {};
+    const required = [
+      'EXPO_PUBLIC_BACKEND_URL',
+      'EXPO_PUBLIC_GOOGLE_MAPS_API_KEY',
+      'EXPO_PUBLIC_GOOGLE_BILLING_ENABLED',
+      'EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED',
+      'EXPO_PUBLIC_REVENUECAT_ANDROID_API_KEY',
+    ];
+    for (const key of required) {
+      const actual = env[key];
+      const expected = prodEnv[key];
+      if (typeof actual !== 'string' || !actual.trim()) {
+        throw new Error(key + ' was not loaded by @expo/env from .env.production');
+      }
+      if (typeof expected !== 'string' || !expected.trim()) {
+        throw new Error(key + ' is missing from eas.json build.production.env');
+      }
+      if (actual !== expected) {
+        throw new Error(key + ' in .env.production does not match eas.json build.production.env');
+      }
+    }
+    if (env.EXPO_PUBLIC_GOOGLE_BILLING_ENABLED !== 'true') {
+      throw new Error('EXPO_PUBLIC_GOOGLE_BILLING_ENABLED must be true for production OTA');
+    }
+    if (env.EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED !== 'true') {
+      throw new Error('EXPO_PUBLIC_GOOGLE_PURCHASES_ENABLED must be true for production OTA');
+    }
+    if (!/^goog_[A-Za-z0-9]+$/.test(env.EXPO_PUBLIC_REVENUECAT_ANDROID_API_KEY)) {
+      throw new Error('EXPO_PUBLIC_REVENUECAT_ANDROID_API_KEY must be a valid public Android goog_* SDK key');
+    }
+    for (const key of Object.keys(env)) {
+      if (/SECRET|TOKEN|PASSWORD|STRIPE_SECRET|SERVICE_ACCOUNT/.test(key)) {
+        throw new Error('Disallowed secret-like variable in .env.production: ' + key);
+      }
+    }
+    process.stdout.write(env.EXPO_PUBLIC_BACKEND_URL);
   } catch(e) {
-    process.stderr.write('parseProjectEnv error: ' + e.message + '\n');
+    process.stderr.write('parseProjectEnv verification failed: ' + e.message + '\n');
     process.exit(1);
   }
-" 2>/tmp/ota_env_check_err)
+" 2>/tmp/ota_env_check_err) || true
 
 ENV_ERR=$(cat /tmp/ota_env_check_err 2>/dev/null || echo '')
 if [[ -n "$ENV_ERR" ]]; then
-  fail "@expo/env threw an error:\n   ${ENV_ERR}"
+  fail "@expo/env verification failed:\n   ${ENV_ERR}"
 fi
 if [[ -z "$PARSED_URL" ]]; then
-  fail "@expo/env loaded an empty EXPO_PUBLIC_BACKEND_URL from .env files.\n\n   The file exists but @expo/env cannot read the value. This means\n   babel-preset-expo will inline 'undefined' into the bundle.\n\n   Check .env.production syntax — lines must be KEY=VALUE with no\n   spaces around '=' and no shell quoting:\n     EXPO_PUBLIC_BACKEND_URL=https://${EXPECTED_DOMAIN}"
+  fail "@expo/env loaded an empty EXPO_PUBLIC_BACKEND_URL from .env files.\n\n   The file exists but @expo/env cannot read the value. This means\n   babel-preset-expo will inline 'undefined' into the bundle.\n\n   Check .env.production syntax — lines must be KEY=VALUE with no\n   spaces around '=' and no shell quoting."
 fi
-ok "@expo/env confirms URL will be inlined: ${PARSED_URL}"
+ok "@expo/env verified all 5 EXPO_PUBLIC_* vars match eas.json (billing enabled, public goog_* key valid, URL: ${PARSED_URL})"
 
 # ═════════════════════════════════════════════════════════════
 hdr "Step 3 — URL domain validation"
