@@ -103,7 +103,7 @@ export default function SilverGoldPlans({
   const tierOptions = options.filter(option => option.tier === selectedTier);
   const noPlans = options.length === 0;
   const purchaseDisabled = loadingPrices || busy || !canPurchase || !selectedOption || !!selectedOption.unavailableReason;
-  const missingPrice = loadingPrices ? 'Loading…' : 'Not available';
+  const missingPrice = loadingPrices ? 'Loading prices…' : 'Not available';
   const stackTierCards = width < 390 || fontScale > 1.2;
   const limit = memberLimit ?? (currentTier ? PLAN_DETAILS[currentTier].limit : PLAN_DETAILS[selectedTier].limit);
   const limitText = limit === 1 ? '1 person total, including the account holder' : `${limit} people total, including the account holder`;

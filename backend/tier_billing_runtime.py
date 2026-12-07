@@ -214,7 +214,7 @@ async def finish_growth(tx, family_id, before):
     await membership.require_growth(tx, family_id, capacity, before, after)
 
 
-async def status(db, user_id, *, persist=False, refresh_expired=True):
+async def status(db, user_id, *, persist=False, refresh_expired=True, refresh_legacy_group=True):
     if not enabled():
         return None
     user = await db.users.find_one({"id": user_id})
@@ -223,7 +223,7 @@ async def status(db, user_id, *, persist=False, refresh_expired=True):
     gid = user.get("family_group_id")
     if not gid or await policy(db, gid) is None:
         return None
-    if refresh_expired:
+    if refresh_expired and refresh_legacy_group:
         # Reuse the existing bounded, deduplicated legacy verification path.
         # This is outside all family transactions and refreshes legitimate
         # non-owner payers too. Provider failure remains 503, never Free.

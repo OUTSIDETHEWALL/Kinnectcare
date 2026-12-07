@@ -44,7 +44,8 @@ export default function UpgradeScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<'month' | 'year' | null>(null);
   const [restoring, setRestoring] = useState(false);
-  const google = useGoogleBilling(() => { void load(); });
+  const legacyGoogleActive = !loading && status !== null && !status.silver_gold?.available;
+  const google = useGoogleBilling(() => { void load(); }, legacyGoogleActive);
   const googleCheckout = usesGoogleCheckout(status);
   const androidStripeRetired = Platform.OS === 'android' && !googleCheckout;
   const tiers = useTierBilling(status?.silver_gold);

@@ -58,8 +58,8 @@ async def setup(db, config, monkeypatch):
     return SimpleNamespace(db=db, app=app, auth=authenticate, at=at, monkeypatch=monkeypatch)
 
 
-def snapshot(setup, tier="silver", period="month", *, grace=False, cancel=False):
-    end = setup.at + timedelta(days=30)
+def snapshot(setup, tier="silver", period="month", *, grace=False, cancel=False, ends=None):
+    end = ends or (setup.at + timedelta(days=30))
     sub = {
         "id": "synthetic-sub", "customer_id": "rc-owner", "original_customer_id": "rc-owner",
         "store": "play_store", "environment": "production", "product_id": "synthetic-product",
@@ -729,3 +729,83 @@ async def test_changed_owner_blocks_stale_tier_but_not_purchasers_billing_recove
     assert result["silver_gold"]["financial_state"] == "sponsorship_review"
     assert result["silver_gold"]["requires_review"] and not result["silver_gold"]["can_purchase"]
     assert result["member_limit"] == 2
+
+
+@pytest.mark.asyncio
+async def test_normal_renewal_after_period_boundary_produces_no_false_restoration_notice(setup):
+    import billing_access_notifications as notices
+    client = provider(setup, snapshot(setup))
+    await google.reconcile(setup.db, "owner")
+    # Normal auto-renewal verified 40s after previous current_period_end, with
+    # no expiration episode and no verification_pending notice ever issued.
+    renew_at = setup.at + timedelta(days=30, seconds=40)
+    setup.monkeypatch.setattr(tiers, "now", lambda: renew_at)
+    setup.monkeypatch.setattr(google, "now", lambda: renew_at)
+    client.snapshot.return_value = snapshot(setup, ends=renew_at + timedelta(days=30))
+    await google.reconcile(setup.db, "owner")
+    assert await notices.prepare(setup.db, "family", at=renew_at) == 0
+    assert await setup.db.billing_access_notices.count_documents({}) == 0
+
+
+@pytest.mark.asyncio
+async def test_genuine_expiration_and_notified_pending_interruption_still_emit_restored_notice(setup):
+    import billing_access_notifications as notices
+    # 1. Genuine confirmed expiration -> sos_only -> renewed grant -> emits restored notice.
+    end, client = await confirmed_expiration(setup, trial=True)
+    recover_at = end + timedelta(days=2)
+    setup.monkeypatch.setattr(tiers, "now", lambda: recover_at)
+    setup.monkeypatch.setattr(google, "now", lambda: recover_at)
+    client.snapshot.return_value = snapshot(setup, ends=recover_at + timedelta(days=30))
+    await google.reconcile(setup.db, "owner")
+    assert await notices.prepare(setup.db, "family", at=recover_at) == 3
+    restored_rows = await setup.db.billing_access_notices.find({"stage": "restored"}).to_list(10)
+    assert len(restored_rows) == 3
+
+    # 2. Genuine verification_pending notice issued during outage -> renewed grant -> emits restored notice.
+    outage_at = recover_at + timedelta(days=30, hours=2)
+    setup.monkeypatch.setattr(tiers, "now", lambda: outage_at)
+    setup.monkeypatch.setattr(google, "now", lambda: outage_at)
+    assert await notices.prepare(setup.db, "family", at=outage_at) == 3
+    pending_rows = await setup.db.billing_access_notices.find({"stage": "verification_pending"}).to_list(10)
+    assert len(pending_rows) == 3
+    after_outage = outage_at + timedelta(hours=1)
+    setup.monkeypatch.setattr(tiers, "now", lambda: after_outage)
+    setup.monkeypatch.setattr(google, "now", lambda: after_outage)
+    client.snapshot.return_value = snapshot(setup, ends=after_outage + timedelta(days=30))
+    await google.reconcile(setup.db, "owner")
+    assert await notices.prepare(setup.db, "family", at=after_outage) == 3
+    assert await setup.db.billing_access_notices.count_documents({"stage": "restored"}) == 6
+
+
+@pytest.mark.asyncio
+async def test_build_status_payload_and_identity_deduplicate_group_is_paid(setup):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    import google_billing_routes
+
+    provider(setup, snapshot(setup))
+    await google.reconcile(setup.db, "owner")
+    calls = 0
+    original = billing.group_is_paid
+
+    async def counted(db, fgid):
+        nonlocal calls
+        calls += 1
+        return await original(db, fgid)
+
+    setup.monkeypatch.setattr(billing, "group_is_paid", counted)
+    user = await setup.db.users.find_one({"id": "owner"})
+    payload = await billing.build_status_payload(user, setup.db)
+    assert payload["plan"] == "family_plan"
+    assert payload["member_limit"] == 3
+    assert payload["silver_gold"]["available"] is True
+    assert calls == 1
+
+    calls = 0
+    app = FastAPI()
+    app.include_router(google_billing_routes.router(setup.db, lambda: user), prefix="/api")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        res = await http.post("/api/billing/google/identity", json={})
+    assert res.status_code == 200
+    assert res.json()["silver_gold"]["available"] is True
+    assert calls == 1

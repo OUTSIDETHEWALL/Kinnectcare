@@ -25,10 +25,12 @@ def router(db, get_current_user):
             raise HTTPException(403, "Sandbox billing is restricted to approved test accounts and families")
         # Renewal/restoration must remain available; only purchase is blocked.
         app_user_id = await google.identity(db, current["id"])
-        paid = await billing.get_member_limit_for_group(db, fresh) == float("inf")
+        fgid = fresh.get("family_group_id")
+        group_paid = await billing.group_is_paid(db, fgid) if (fgid and not billing.is_paid(fresh)) else None
+        paid = await billing.get_member_limit_for_group(db, fresh, group_paid=group_paid) == float("inf")
         purchase_available = google.purchases_enabled(fresh)
         import tier_billing_runtime as tiers
-        tier_status = await tiers.status(db, current["id"])
+        tier_status = await tiers.status(db, current["id"], refresh_legacy_group=group_paid is None)
         purchase_available = purchase_available or bool(
             tier_status and (tier_status["can_purchase"] or tier_status["can_replace"])
         )

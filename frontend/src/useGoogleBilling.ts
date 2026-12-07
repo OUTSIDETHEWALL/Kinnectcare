@@ -6,7 +6,7 @@ import {
   reconcileGooglePurchases, restoreGooglePurchases,
 } from './googlePurchases';
 
-export function useGoogleBilling(onReconciled: () => void) {
+export function useGoogleBilling(onReconciled: () => void, active = true) {
   const { user } = useAuth();
   const current = useRef(user?.id);
   const refreshed = useRef(onReconciled);
@@ -21,7 +21,7 @@ export function useGoogleBilling(onReconciled: () => void) {
   useEffect(() => {
     setPlans({});
     setError(null);
-    if (!enabled || !user?.id) return;
+    if (!enabled || !active || !user?.id) return;
     let alive = true;
     const id = user.id;
     const getCurrent = () => alive ? current.current : undefined;
@@ -40,7 +40,7 @@ export function useGoogleBilling(onReconciled: () => void) {
       if (state === 'active') void refresh();
     });
     return () => { alive = false; listener.remove(); };
-  }, [enabled, user?.id]);
+  }, [enabled, active, user?.id]);
   const requireUser = () => {
     if (!user?.id) throw new Error('Sign in before purchasing or restoring.');
     return user.id;

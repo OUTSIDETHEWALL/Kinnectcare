@@ -52,6 +52,25 @@ def stage_notice(evidence, at):
     return None
 
 
+async def _resolve_notice(tx, family_id, environment, evidence, at):
+    notice = stage_notice(evidence, at)
+    if notice:
+        return notice
+    pending_restored = (evidence or {}).get("restored_pending_id")
+    if pending_restored:
+        prior = await tx.billing_access_notices.find_one({
+            "family_id": family_id, "environment": environment,
+            "episode": pending_restored, "stage": "verification_pending",
+        })
+        if prior:
+            return (
+                pending_restored, "restored",
+                "Your subscription was verified again. Normal access is restored; old paused care occurrences will not be replayed.",
+                {},
+            )
+    return None
+
+
 async def prepare(db, family_id, *, at=None):
     """Family-fenced current-stage notices; never enqueue obsolete stages."""
     current = at or datetime.now(timezone.utc)
@@ -66,7 +85,7 @@ async def prepare(db, family_id, *, at=None):
         mirror = (sponsor.get("tier_billing_v1") or {}).get(policy["environment"]) or {}
         if mirror.get("family_id") != family_id or mirror.get("sponsor_revision") != state["revision"]:
             return 0
-        notice = stage_notice(mirror.get("expiration"), current)
+        notice = await _resolve_notice(tx, family_id, policy["environment"], mirror.get("expiration"), current)
         if not notice:
             return 0
         episode, stage, text, access = notice
@@ -106,7 +125,9 @@ async def deliver(db, row, push):
             owner = await fw.actor_in_family(tx, sponsor["sponsor_id"], gid)
             mirror = (owner.get("tier_billing_v1") or {}).get(policy["environment"]) or {}
             if mirror.get("family_id") == gid and mirror.get("sponsor_revision") == sponsor["revision"]:
-                current_notice = stage_notice(mirror.get("expiration"), datetime.now(timezone.utc))
+                current_notice = await _resolve_notice(
+                    tx, gid, policy["environment"], mirror.get("expiration"), datetime.now(timezone.utc),
+                )
                 effective = await expiry.family_access(tx, gid)
                 if (current_notice and current_notice[1] != "restored"
                         and current_notice[1].removesuffix("_ending") != effective["stage"]):

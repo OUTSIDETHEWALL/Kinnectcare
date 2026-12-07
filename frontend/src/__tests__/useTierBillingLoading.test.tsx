@@ -64,3 +64,25 @@ test('an old account response cannot clear the new account loading state', async
   expect(observed.options[0].id).toBe('fresh-plan');
   act(() => tree.unmount());
 });
+
+test('never flashes loadingPrices=false on the render frame status becomes available', async () => {
+  const request = deferred();
+  loadGoogleTierPlans.mockReturnValue(request.promise);
+  let currentStatus: any = undefined;
+  const seen: boolean[] = [];
+  function TransitionProbe() {
+    observed = useTierBilling(currentStatus);
+    if (currentStatus?.available) seen.push(observed.loadingPrices);
+    return null;
+  }
+  let tree!: ReturnType<typeof TestRenderer.create>;
+  act(() => { tree = TestRenderer.create(<TransitionProbe />); });
+  expect(observed.loadingPrices).toBe(false);
+  currentStatus = status;
+  act(() => { tree.update(<TransitionProbe />); });
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.every(v => v === true)).toBe(true);
+  await act(async () => { request.resolve([{ id: 'synthetic-silver' }]); });
+  expect(observed.loadingPrices).toBe(false);
+  act(() => tree.unmount());
+});

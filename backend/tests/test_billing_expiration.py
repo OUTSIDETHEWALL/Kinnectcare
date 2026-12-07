@@ -117,6 +117,25 @@ def test_verified_renewal_restores_without_replaying_paused_occurrences():
     assert restored["episode"] is None
     assert expiry.instant(restored["resume_at"]) == AT + timedelta(days=10)
     assert restored["restored_episode"] == state["episode"]["id"]
+    assert restored["restored_pending_id"] is None
+
+
+def test_normal_renewal_shortly_after_period_end_does_not_set_confirmed_restored_episode():
+    first_grant = SimpleNamespace(
+        subscription_id="sub", tier="silver", provider_status="active",
+        verification_mode="paid_period", access_until=AT,
+    )
+    active = project(None, grants=[first_grant], at=AT - timedelta(minutes=5))
+    assert active["episode"] is None
+    renewed_grant = SimpleNamespace(
+        subscription_id="sub", tier="silver", provider_status="active",
+        verification_mode="paid_period", access_until=AT + timedelta(days=30),
+    )
+    renewed = project(active, grants=[renewed_grant], at=AT + timedelta(seconds=40))
+    assert renewed["episode"] is None
+    assert renewed["restored_episode"] is None
+    assert renewed["restored_pending_id"] is not None
+    assert expiry.instant(renewed["resume_at"]) == AT + timedelta(seconds=40)
 
 
 def test_provider_grace_end_defines_actual_expiration_not_original_paid_end():
