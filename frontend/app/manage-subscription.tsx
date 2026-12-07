@@ -10,6 +10,7 @@ import { Colors } from '../src/theme';
 import { api } from '../src/api';
 import { useGoogleBilling } from '../src/useGoogleBilling';
 import { usesGoogleCheckout } from '../src/googlePurchases';
+import { unpaidPlanDisplay } from '../src/tierBilling';
 
 export default function ManageSubscription() {
   const router = useRouter();
@@ -220,12 +221,12 @@ export default function ManageSubscription() {
           <>
             {/* Current plan card */}
             <View style={[styles.planCard, isPaid && styles.planCardPaid]}>
-              <Text style={styles.planEmoji}>{isPaid ? '👨‍👩‍👧‍👦' : '🆓'}</Text>
+              <Text style={styles.planEmoji}>{isPaid ? '👨‍👩‍👧‍👦' : unpaidPlanDisplay(tiers).emoji}</Text>
               <Text
                 style={[styles.planName, isPaid && styles.planNamePaid]}
                 testID="current-plan-name"
               >
-                {isPaid ? (tierPlanName || 'Family Plan') : 'Free Plan'}
+                {isPaid ? (tierPlanName || 'Family Plan') : unpaidPlanDisplay(tiers).title}
               </Text>
               {isPaid && (
                 <Text style={[styles.planSub, styles.planSubPaid]}>

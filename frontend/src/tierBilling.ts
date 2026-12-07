@@ -57,3 +57,25 @@ export type TierCheckoutChange = {
   currentPeriodEnd: string;
   providerStatus: string;
 };
+
+export type UnpaidPlanDisplay = {
+  title: string;
+  badge: string;
+  emoji: string;
+};
+
+/** Presentation-only label for unpaid accounts derived strictly from backend status. */
+export function unpaidPlanDisplay(tiers?: TierBillingStatus | null): UnpaidPlanDisplay {
+  const stage = tiers?.billing_access?.stage;
+  if (stage === 'courtesy') return { title: 'Courtesy access', badge: 'Courtesy', emoji: '🛡️' };
+  if (stage === 'sos_only') return { title: 'Safety-only access', badge: 'Safety-only', emoji: '🛡️' };
+  if (stage === 'restricted') return { title: 'No active subscription', badge: 'Restricted', emoji: '📋' };
+  if (stage === 'verification_pending') return { title: 'Payment verification pending', badge: 'Pending', emoji: '⏳' };
+  if (stage === 'grandfathered' || tiers?.tier === 'grandfathered') {
+    return { title: 'Grandfathered Plan', badge: 'Grandfathered', emoji: '🛡️' };
+  }
+  if (tiers?.available && stage !== 'legacy' && tiers.tier !== 'legacy_free') {
+    return { title: 'No active subscription', badge: 'No plan', emoji: '📋' };
+  }
+  return { title: 'Free Plan', badge: 'Free Tier', emoji: '🆓' };
+}

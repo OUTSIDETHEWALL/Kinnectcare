@@ -33,6 +33,7 @@ import { Icon } from '../../src/Icon';
 import { Colors } from '../../src/theme';
 import { useAuth } from '../../src/AuthContext';
 import { api, getBillingStatus, BillingStatus } from '../../src/api';
+import { unpaidPlanDisplay } from '../../src/tierBilling';
 import { APP_NAME, COMPANY_NAME } from '../../src/legal';
 import {
   getPushStatus, subscribePushStatus, PushStatus, registerForPushNotifications,
@@ -986,10 +987,11 @@ export default function MeScreen() {
 
   // ---- Derived data ----
 
+  const unpaidDisplay = unpaidPlanDisplay(billing?.silver_gold);
   const planLabel =
     billing?.plan === 'family_plan'
       ? (billing?.plan_label || (billing?.interval === 'year' ? 'Annual Plan' : 'Monthly Plan'))
-      : 'Free Plan';
+      : unpaidDisplay.title;
   const limitLine = billing
     ? billing.member_limit === null
       ? `${billing.member_count} members · unlimited`
@@ -1133,7 +1135,7 @@ export default function MeScreen() {
             <Text style={styles.planName}>{planLabel}</Text>
             <View style={[styles.planBadge, billing?.plan === 'family_plan' && styles.planBadgePaid]}>
               <Text style={[styles.planBadgeText, billing?.plan === 'family_plan' && { color: Colors.surface }]}>
-                {billing?.plan === 'family_plan' ? '✓ Active' : 'Free Tier'}
+                {billing?.plan === 'family_plan' ? '✓ Active' : unpaidDisplay.badge}
               </Text>
             </View>
           </View>

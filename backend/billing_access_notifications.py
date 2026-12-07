@@ -26,7 +26,7 @@ def stage_notice(evidence, at):
         key = stage + ("_ending" if warning else "")
         messages = {
             "courtesy": "Your paid access has ended. All plan features continue through your seven-day courtesy period.",
-            "courtesy_ending": "Full courtesy access ends within one day. Unless your permanent two-person allowance independently covers your family, routine GPS sharing, medication/routine alerts and check-in automation will pause. SOS protection continues until the stated safety deadline.",
+            "courtesy_ending": "Full courtesy access ends within one day. Unless your account has other active coverage, routine GPS sharing, medication/routine alerts and check-in automation will pause. SOS protection continues until the stated safety deadline.",
             "sos_only": "SOS-only protection is active. Routine GPS sharing, medication/routine alerts and check-in automation are paused. Use another care arrangement for those services.",
             "sos_only_ending": "SOS-only protection ends within one day. Resubscribe to restore normal coverage. An existing active SOS will not be interrupted.",
             "restricted": "Your plan's safety extension has ended. New paid services and new SOS requests are unavailable. Existing active SOS, your account and saved records are preserved. Resubscribe to restore coverage.",

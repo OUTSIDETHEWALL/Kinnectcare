@@ -271,7 +271,7 @@ export default function AddFamilyMember() {
             <Text style={styles.modalEmoji}>⭐</Text>
             <Text style={styles.modalTitle}>Upgrade to invite more members</Text>
             <Text style={styles.modalBody}>
-              {paywallMsg || "You've reached the free plan limit. Upgrade to the Family Plan for unlimited members."}
+              {paywallMsg || "You've reached your plan's member limit. Choose Silver (up to 3 people) or Gold (up to 9 people) to invite more family members."}
             </Text>
             <TouchableOpacity
               testID="paywall-see-plans"
