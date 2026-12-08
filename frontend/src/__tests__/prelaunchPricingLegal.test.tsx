@@ -1,0 +1,197 @@
+import React from 'react';
+import TestRenderer, { act } from 'react-test-renderer';
+import {
+  COMPANY_NAME,
+  COMPANY_LEGAL_IDENTITY,
+  PRIVACY_POLICY,
+  TERMS_OF_SERVICE,
+} from '../legal';
+
+const mockGetBillingStatus = jest.fn();
+const mockPush = jest.fn();
+
+jest.mock('../api', () => ({
+  getBillingStatus: () => mockGetBillingStatus(),
+  createCheckoutSession: jest.fn(),
+  api: {
+    get: async () => ({ data: await mockGetBillingStatus() }),
+    post: jest.fn(),
+  },
+}));
+jest.mock('../useGoogleBilling', () => ({
+  useGoogleBilling: () => ({
+    enabled: false,
+    error: null,
+    plans: {},
+    purchase: jest.fn(),
+    restore: jest.fn(),
+  }),
+}));
+jest.mock('../useTierBilling', () => ({
+  useTierBilling: () => ({
+    options: [],
+    loadingPrices: false,
+    busy: false,
+    error: null,
+    purchase: jest.fn(),
+    restore: jest.fn(),
+  }),
+}));
+jest.mock('expo-web-browser', () => ({ openAuthSessionAsync: jest.fn() }));
+jest.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
+  View: 'View',
+  Text: 'Text',
+  Image: 'Image',
+  ScrollView: 'ScrollView',
+  TouchableOpacity: 'TouchableOpacity',
+  ActivityIndicator: 'Spinner',
+  StyleSheet: { create: (x: any) => x },
+  Linking: { openURL: jest.fn(), canOpenURL: jest.fn() },
+  Alert: { alert: jest.fn() },
+}));
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ push: mockPush, canGoBack: () => true, back: jest.fn(), replace: jest.fn() }),
+  useLocalSearchParams: () => ({}),
+  Stack: { Screen: () => null },
+}));
+jest.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }));
+jest.mock('@expo/vector-icons/Ionicons', () => 'Icon');
+jest.mock('../Icon', () => ({ Icon: 'Icon' }));
+jest.mock('../../assets/images/kinnship-logo-dark.png', () => 1);
+
+import UpgradeScreen from '../../app/upgrade';
+import ManageSubscription from '../../app/manage-subscription';
+
+let tree: ReturnType<typeof TestRenderer.create> | null = null;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  tree = null;
+});
+
+afterEach(async () => {
+  if (tree) {
+    await act(async () => {
+      tree!.unmount();
+    });
+    tree = null;
+  }
+});
+
+describe('Pre-launch pricing cleanup', () => {
+  test('UpgradeScreen never falls back to obsolete $11.99 or $43.89 pricing when paid_plans is absent', async () => {
+    mockGetBillingStatus.mockResolvedValue({
+      plan: 'free',
+      member_count: 1,
+      member_limit: 2,
+      paid_plans: [],
+    });
+
+    await act(async () => {
+      tree = TestRenderer.create(<UpgradeScreen />);
+    });
+
+    const rendered = JSON.stringify(tree!.toJSON());
+    expect(rendered).not.toContain('11.99');
+    expect(rendered).not.toContain('43.89');
+    expect(rendered).not.toContain('Unlimited family members');
+    expect(rendered).not.toContain('Upgrade to Family Plan');
+    expect(tree!.root.findAllByProps({ testID: 'upgrade-prices-unavailable' })).toHaveLength(1);
+  });
+
+  test('UpgradeScreen preserves legacy Stripe paid subscriber display when active', async () => {
+    mockGetBillingStatus.mockResolvedValue({
+      plan: 'family_plan',
+      plan_label: 'Legacy Family Plan',
+      status: 'active',
+      billing_provider: 'stripe',
+      member_count: 4,
+      member_limit: null,
+      paid_plan: { interval: 'month', label: 'Monthly', amount_cents: 999, currency: 'usd', product_name: 'Kinnship Family Plan' },
+      current_period_end: '2027-01-01T00:00:00.000Z',
+    });
+
+    await act(async () => {
+      tree = TestRenderer.create(<UpgradeScreen />);
+    });
+
+    const rendered = JSON.stringify(tree!.toJSON());
+    expect(rendered).toContain('Legacy Family Plan');
+    expect(rendered).toContain('$9.99');
+    expect(rendered).not.toContain('11.99');
+  });
+
+  test('ManageSubscription uses neutral Review Plans CTA instead of Upgrade to Family Plan', async () => {
+    mockGetBillingStatus.mockResolvedValue({
+      plan: 'free',
+      billing_provider: null,
+      is_billing_owner: false,
+      member_count: 1,
+      member_limit: 2,
+      silver_gold: {
+        available: true,
+        tier: 'grandfathered',
+        member_count: 1,
+        member_limit: 2,
+        over_capacity: false,
+        requires_review: false,
+        is_sponsor: false,
+        can_purchase: true,
+        offering_id: 'silver_gold_v1',
+        products: [],
+        financial_state: 'grandfathered',
+        billing_access: { stage: 'grandfathered', full_access: true, new_sos: true },
+      },
+    });
+
+    await act(async () => {
+      tree = TestRenderer.create(<ManageSubscription />);
+    });
+
+    const cta = tree!.root.findByProps({ testID: 'subscription-upgrade-cta' });
+    expect(cta.findByType('Text' as any).props.children).toBe('Review Plans');
+    const rendered = JSON.stringify(tree!.toJSON());
+    expect(rendered).not.toContain('Upgrade to Family Plan');
+    expect(rendered).not.toContain('11.99');
+  });
+});
+
+describe('Pre-launch in-app legal disclosures', () => {
+  const privacyText = PRIVACY_POLICY.map(s => `${s.heading} ${s.body}`).join('\n');
+  const termsText = TERMS_OF_SERVICE.map(s => `${s.heading} ${s.body}`).join('\n');
+
+  test('identifies KinnectCare LLC (Arizona LLC, DBA Kinnship) and removes Delaware/Kinnship LLC mismatch', () => {
+    expect(COMPANY_NAME).toBe('KinnectCare LLC');
+    expect(COMPANY_LEGAL_IDENTITY).toContain('KinnectCare LLC');
+    expect(COMPANY_LEGAL_IDENTITY).toContain('Arizona');
+    expect(COMPANY_LEGAL_IDENTITY).toContain('doing business as Kinnship');
+    expect(privacyText).not.toContain('Kinnship LLC');
+    expect(termsText).not.toContain('Kinnship LLC');
+    expect(termsText).toContain('State of Arizona');
+    expect(termsText).not.toContain('State of Delaware');
+  });
+
+  test('Privacy Policy discloses Google Play Billing, RevenueCat, legacy Stripe, and preserves SOS retention', () => {
+    expect(privacyText).toContain('Google Play Billing');
+    expect(privacyText).toContain('RevenueCat');
+    expect(privacyText).toContain('Stripe solely for existing legacy');
+    expect(privacyText).toContain('30 days after they are resolved');
+    expect(privacyText).toContain('Active, unresolved SOS records are not subject to this 30-day expiration');
+    expect(privacyText).not.toContain('11.99');
+  });
+
+  test('Terms of Service discloses accurate Silver/Gold pricing, 14-day trial, and preserves grandfathered terms', () => {
+    expect(termsText).toContain('$4.99/month');
+    expect(termsText).toContain('$49.99/year');
+    expect(termsText).toContain('up to 3 people');
+    expect(termsText).toContain('$9.99/month');
+    expect(termsText).toContain('$99.99/year');
+    expect(termsText).toContain('up to 9 people');
+    expect(termsText).toContain('14-day introductory free trial');
+    expect(termsText).toContain('grandfathered');
+    expect(termsText).toContain('legacy Stripe');
+    expect(termsText).not.toContain('11.99');
+  });
+});

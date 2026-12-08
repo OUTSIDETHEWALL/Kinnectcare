@@ -156,7 +156,7 @@ export default function ManageSubscription() {
   const onGoogleCancel = () => {
     Alert.alert(
       'Cancel your subscription?',
-      "You'll be taken to Google Play to cancel your subscription. Your Family Plan benefits will remain available until the end of your current paid period.",
+      "You'll be taken to Google Play to cancel your subscription. Your subscription benefits will remain available until the end of your current paid period.",
       [
         { text: 'Keep Subscription', style: 'cancel' },
         { text: 'Continue to Google Play', onPress: () => { void onOpenPortal(); } },
@@ -191,8 +191,8 @@ export default function ManageSubscription() {
       <ScrollView contentContainerStyle={styles.scroll}>
         {/* Fetch-error banner — visible at top whenever the most recent
             /billing/status call failed. CRITICAL: do NOT fall back to
-            "Free Plan" rendering — that wrongly suggests the user is
-            unsubscribed when their card is being charged $11.99/mo.
+            "Free Plan" rendering — that wrongly suggests an active paid
+            subscriber is unsubscribed.
             Instead, surface the error explicitly and let them retry. */}
         {fetchError && (
           <View testID="subscription-fetch-error" style={styles.errorCard}>
@@ -354,7 +354,7 @@ export default function ManageSubscription() {
             style={styles.primaryBtn}
           >
             <Text style={styles.primaryBtnText}>
-              {courtesy ? 'Review Plans / Resubscribe' : 'Upgrade to Family Plan'}
+              {courtesy ? 'Review Plans / Resubscribe' : 'Review Plans'}
             </Text>
           </TouchableOpacity>
         )}
@@ -402,7 +402,7 @@ export default function ManageSubscription() {
                 const verified = await google.restore();
                 setStatus(verified);
                 Alert.alert('Restore complete', verified.plan === 'family_plan'
-                  ? 'Family Plan access is available.' : 'No active Google purchase was found for this account.');
+                  ? 'Your subscription access is available.' : 'No active Google purchase was found for this account.');
               } catch (e: any) {
                 Alert.alert('Could not restore', e?.response?.data?.detail || e?.message || 'Try again later.');
               } finally { setBusy(false); }
@@ -410,7 +410,7 @@ export default function ManageSubscription() {
             <Text style={styles.portalBtnTitle}>Restore Google Play purchases</Text>
           </TouchableOpacity>
         )}
-        {familyBeneficiary && <Text style={styles.fineprint}>Your Family Plan is provided by another family member. Only the purchaser can manage billing.</Text>}
+        {familyBeneficiary && <Text style={styles.fineprint}>Your family subscription is provided by another family member. Only the purchaser can manage billing.</Text>}
         {status?.billing_providers?.length > 1 && <TouchableOpacity
           style={styles.portalBtn}
           onPress={googleOwned ? onOpenStripePortal : () => Linking.openURL('https://play.google.com/store/account/subscriptions')}>

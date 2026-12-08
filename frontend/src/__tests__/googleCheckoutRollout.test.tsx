@@ -309,7 +309,7 @@ test('Google cancellation confirmation keeps the subscription unless the user co
   await act(async () => { tree.root.findByProps({ testID: 'subscription-google-cancel' }).props.onPress(); });
   const [title, message, buttons] = googleCancelDialog();
   expect(title).toBe('Cancel your subscription?');
-  expect(message).toBe("You'll be taken to Google Play to cancel your subscription. Your Family Plan benefits will remain available until the end of your current paid period.");
+  expect(message).toBe("You'll be taken to Google Play to cancel your subscription. Your subscription benefits will remain available until the end of your current paid period.");
   expect(buttons.map((b: any) => b.text)).toEqual(['Keep Subscription', 'Continue to Google Play']);
   expect(buttons[0]).toEqual({ text: 'Keep Subscription', style: 'cancel' });
   // Native Alert dismisses the cancel action without invoking any mutation.

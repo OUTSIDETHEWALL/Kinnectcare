@@ -1,10 +1,11 @@
-// Static legal content for Kinnship LLC. Used by both the Privacy Policy
-// and Terms of Service screens, and from the auth/settings entry points.
+// Static legal content for KinnectCare LLC DBA Kinnship. Used by both the
+// Privacy Policy and Terms of Service screens, and from auth/settings entry points.
 
-export const COMPANY_NAME = 'Kinnship LLC';
+export const COMPANY_NAME = 'KinnectCare LLC';
+export const COMPANY_LEGAL_IDENTITY = 'KinnectCare LLC, an Arizona limited liability company, doing business as Kinnship';
 export const APP_NAME = 'Kinnship';
 export const CONTACT_EMAIL = 'support@kinnship.app';
-export const LEGAL_EFFECTIVE_DATE = 'May 13, 2026';
+export const LEGAL_EFFECTIVE_DATE = 'December 7, 2026';
 
 export type LegalSection = {
   heading: string;
@@ -15,7 +16,7 @@ export const PRIVACY_POLICY: LegalSection[] = [
   {
     heading: '1. Who We Are',
     body:
-      `${APP_NAME} is operated by ${COMPANY_NAME} ("Kinnship", "we", "us", or "our"). ` +
+      `${APP_NAME} is operated by ${COMPANY_LEGAL_IDENTITY} ("Kinnship", "we", "us", or "our"). ` +
       `${APP_NAME} is a family safety and senior wellness application that helps families ` +
       `stay connected with loved ones through check-ins, medication reminders, daily routines, ` +
       `and emergency alerts. This Privacy Policy explains what information we collect, how we ` +
@@ -32,6 +33,8 @@ export const PRIVACY_POLICY: LegalSection[] = [
       `you grant location permission, we collect the device’s precise GPS coordinates, location accuracy, ` +
       `and timestamps to provide current location in the family map and location in SOS alerts. ` +
       `This can occur while the app is open, closed, or not in use. ` +
+      `Subscription & billing metadata: subscription plan tier, status, renewal or expiration dates, ` +
+      `and store or processor transaction identifiers (we do not store full payment card numbers). ` +
       `Device & push data: Expo push notification tokens, time zone, and limited diagnostic logs. ` +
       `We do not knowingly collect personal information from children under the age of 13.`,
   },
@@ -41,18 +44,22 @@ export const PRIVACY_POLICY: LegalSection[] = [
       `We use the information you provide to (a) deliver core ${APP_NAME} features such as ` +
       `reminders, check-ins, the family dashboard, family location sharing, and SOS alerts; ` +
       `(b) compute medication compliance statistics for your own household; (c) send push notifications ` +
-      `you have opted into; (d) maintain account security; and (e) improve the service and resolve issues. We do not ` +
-      `sell personal data, and we do not use your health or location data for advertising.`,
+      `you have opted into; (d) verify subscription entitlements and maintain account security; and ` +
+      `(e) improve the service and resolve issues. We do not sell personal data, and we do not use ` +
+      `your health or location data for advertising.`,
   },
   {
     heading: '4. How We Share Information',
     body:
       `We only share information as needed to operate ${APP_NAME}: (a) precise location and related ` +
       `safety information are visible to the members of the Kinnship family group that you join; ` +
-      `(b) service providers that host our infrastructure, provide map or location services, or deliver ` +
-      `push notifications process data on our behalf; (c) when required by law, legal process, or to protect ` +
-      `the safety of a user or the public; and (d) in connection with a business transfer (merger, acquisition, ` +
-      `or sale of assets), in which case affected users will be notified. We never sell your data to advertisers or data brokers.`,
+      `(b) service providers that host our infrastructure, provide map or location services, deliver ` +
+      `push notifications or transactional emails, or manage billing and subscription verification ` +
+      `process data on our behalf — specifically Google Play Billing and RevenueCat for Android ` +
+      `in-app subscriptions, and Stripe solely for existing legacy web/Stripe subscribers; ` +
+      `(c) when required by law, legal process, or to protect the safety of a user or the public; ` +
+      `and (d) in connection with a business transfer (merger, acquisition, or sale of assets), in ` +
+      `which case affected users will be notified. We never sell your data to advertisers or data brokers.`,
   },
   {
     heading: '5. SOS & Emergency Data',
@@ -105,7 +112,7 @@ export const PRIVACY_POLICY: LegalSection[] = [
   {
     heading: '10. Contact Us',
     body:
-      `Questions, requests, or concerns? Email ${CONTACT_EMAIL} or write to ${COMPANY_NAME}, ` +
+      `Questions, requests, or concerns? Email ${CONTACT_EMAIL} or write to ${COMPANY_NAME} DBA ${APP_NAME}, ` +
       `Attn: Privacy.`,
   },
 ];
@@ -114,7 +121,7 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
   {
     heading: '1. Acceptance of Terms',
     body:
-      `These Terms of Service ("Terms") are a binding agreement between you and ${COMPANY_NAME} ` +
+      `These Terms of Service ("Terms") are a binding agreement between you and ${COMPANY_LEGAL_IDENTITY} ` +
       `("Kinnship", "we", "us", or "our"). By creating an account, accessing, or using ${APP_NAME}, ` +
       `you agree to these Terms and our Privacy Policy. If you do not agree, please do not use the ` +
       `service.`,
@@ -145,7 +152,26 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
       `you suspect unauthorized use.`,
   },
   {
-    heading: '5. Family Members & Consent',
+    heading: '5. Subscriptions, Trials & Billing',
+    body:
+      `${APP_NAME} offers paid family subscriptions that include all safety and caregiving features, ` +
+      `sized by total family members (including the account holder): Silver (up to 3 people total, ` +
+      `$4.99/month or $49.99/year in the US) and Gold (up to 9 people total, $9.99/month or ` +
+      `$99.99/year in the US). Eligible new Android subscribers may receive a 14-day introductory ` +
+      `free trial through Google Play; trial eligibility, local pricing, taxes, and renewal terms ` +
+      `are displayed by Google Play before you confirm purchase. New Android subscriptions are ` +
+      `billed through Google Play Billing (with entitlement verification via RevenueCat) and ` +
+      `automatically renew unless canceled in Google Play before the trial or current paid period ` +
+      `ends. Canceling auto-renewal preserves access through the end of the current paid period. ` +
+      `Refunds for Google Play purchases are governed by Google Play’s refund policies. If a paid ` +
+      `subscription expires, limited courtesy and safety-only transition protections may apply as ` +
+      `shown in the app. Eligible pre-existing grandfathered accounts and active legacy Stripe ` +
+      `subscribers keep their existing terms and management options; legacy Stripe subscriptions ` +
+      `remain separate from Google Play Billing. We do not offer a permanent free plan to new ` +
+      `post-activation registrations.`,
+  },
+  {
+    heading: '6. Family Members & Consent',
     body:
       `If you add another person’s information (name, age, phone, location preferences, medications, ` +
       `etc.) to your account, you represent that you have authority and the necessary consent to do ` +
@@ -153,7 +179,7 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
       `information accurate and removing it when they no longer wish to be tracked.`,
   },
   {
-    heading: '6. Acceptable Use',
+    heading: '7. Acceptable Use',
     body:
       `You agree not to: (a) misuse the SOS feature for non-emergencies or pranks; (b) reverse engineer, ` +
       `decompile, or interfere with the service; (c) attempt to access another user’s data without ` +
@@ -162,7 +188,7 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
       `these rules.`,
   },
   {
-    heading: '7. Intellectual Property',
+    heading: '8. Intellectual Property',
     body:
       `${APP_NAME}, the Kinnship name and logo, and all related content other than user content ` +
       `are owned by ${COMPANY_NAME} or its licensors. We grant you a limited, non-exclusive, ` +
@@ -170,7 +196,7 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
       `consistent with these Terms.`,
   },
   {
-    heading: '8. Your Content',
+    heading: '9. Your Content',
     body:
       `You retain ownership of the information you submit (family members, medications, check-ins, ` +
       `etc.). You grant ${COMPANY_NAME} a worldwide, royalty-free license to host, store, and ` +
@@ -178,7 +204,7 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
       `the legality and accuracy of what you submit.`,
   },
   {
-    heading: '9. Disclaimers',
+    heading: '10. Disclaimers',
     body:
       `${APP_NAME} is provided "as is" and "as available", without warranties of any kind, whether ` +
       `express, implied, or statutory. We do not warrant that the service will be uninterrupted, ` +
@@ -186,7 +212,7 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
       `on time or at all. You use ${APP_NAME} at your own risk.`,
   },
   {
-    heading: '10. Limitation of Liability',
+    heading: '11. Limitation of Liability',
     body:
       `To the maximum extent permitted by law, ${COMPANY_NAME} and its affiliates will not be liable ` +
       `for any indirect, incidental, special, consequential, or punitive damages, or any loss of ` +
@@ -195,7 +221,7 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
       `the amount you paid us in the 12 months before the claim, or (b) USD $50.`,
   },
   {
-    heading: '11. Indemnification',
+    heading: '12. Indemnification',
     body:
       `You agree to defend, indemnify, and hold harmless ${COMPANY_NAME}, its officers, directors, ` +
       `employees, and agents from any claims, damages, or expenses (including reasonable attorneys’ ` +
@@ -203,7 +229,7 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
       `or your violation of any rights of another person.`,
   },
   {
-    heading: '12. Termination',
+    heading: '13. Termination',
     body:
       `You may stop using ${APP_NAME} at any time and delete your account from within the app. We ` +
       `may suspend or terminate accounts that violate these Terms or where required by law. Sections ` +
@@ -211,23 +237,24 @@ export const TERMS_OF_SERVICE: LegalSection[] = [
       `will survive.`,
   },
   {
-    heading: '13. Governing Law',
+    heading: '14. Governing Law',
     body:
-      `These Terms are governed by the laws of the State of Delaware, United States, without regard ` +
+      `These Terms are governed by the laws of the State of Arizona, United States, without regard ` +
       `to conflict-of-laws principles. Any dispute will be resolved in the state or federal courts ` +
-      `located in Delaware, and you consent to personal jurisdiction there, except where applicable ` +
+      `located in Arizona, and you consent to personal jurisdiction there, except where applicable ` +
       `law gives you the right to bring a claim in your local jurisdiction.`,
   },
   {
-    heading: '14. Changes',
+    heading: '15. Changes',
     body:
       `We may update these Terms from time to time. When we do, we will post the new effective date ` +
       `at the top of this screen and, where appropriate, notify you in the app. Continued use of ` +
       `${APP_NAME} after a change means you accept the updated Terms.`,
   },
   {
-    heading: '15. Contact',
+    heading: '16. Contact',
     body:
-      `Questions about these Terms? Email ${CONTACT_EMAIL} or write to ${COMPANY_NAME}, Attn: Legal.`,
+      `Questions about these Terms? Email ${CONTACT_EMAIL} or write to ${COMPANY_NAME} DBA ${APP_NAME}, ` +
+      `Attn: Legal.`,
   },
 ];

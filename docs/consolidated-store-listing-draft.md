@@ -52,20 +52,20 @@ Is someone you love living alone? Are you worried about an aging parent, a famil
 
 Kinnship keeps your family connected and supported, even when you can't be there.
 
-ONE-TAP SOS
-Send an SOS alert to your connected family and share available GPS location. Kinnship also provides access to your phone's emergency dialer. It is not an emergency response or dispatch service.
+ONE-TAP PRIORITY SOS ALERTS
+Send a priority SOS alert to your connected family and share available GPS location. Kinnship also provides access to your phone's emergency dialer. It is not an emergency response or dispatch service.
 
 MEDICATION AND ROUTINE REMINDERS
-Help loved ones follow their routines. Medication reminders and missed-dose alerts help families coordinate care.
+Help loved ones follow their routines. Medication reminders, missed-dose alerts, and weekly compliance charts help families coordinate care.
 
 FAMILY LOCATION SHARING
 View shared locations on the family map, with permission and consent. Location updates depend on device settings, connectivity and available GPS.
 
 DAILY CHECK-INS AND FAMILY CARE
-Stay informed with daily wellness check-ins, a family dashboard and weekly compliance charts.
+Stay informed with daily wellness check-ins, a shared family dashboard, and weekly compliance charts.
 
 CHOOSE YOUR CARE CIRCLE
-Both plans include the same safety and caregiving features. Choose by the total number of people in your family group, including the account holder.
+Both plans include the same safety and caregiving features, including priority SOS alerts and weekly compliance charts. Choose by the total number of people in your family group, including the account holder.
 
 Silver: up to 3 people total.
 $4.99/month or $49.99/year.
@@ -73,11 +73,11 @@ $4.99/month or $49.99/year.
 Gold: up to 9 people total.
 $9.99/month or $99.99/year.
 
-Eligible new customers can receive a 14-day free trial through Google Play. Trial eligibility, local pricing, renewal terms and any applicable offers are shown by Google Play before purchase.
+Eligible new customers can receive a 14-day introductory free trial through Google Play (subject to Play Store offer verification). Trial eligibility, local pricing, renewal terms and any applicable offers are shown by Google Play before purchase.
 
 Subscriptions automatically renew unless canceled. Manage or cancel in Google Play before the trial or current paid period ends to avoid the next charge. Canceling auto-renewal preserves access through the remaining paid period.
 
-Eligible existing accounts keep their grandfathered benefits. Existing subscriptions remain subject to their current terms.
+Eligible existing accounts keep their grandfathered benefits. Existing subscriptions remain subject to their current terms. New registrations do not include a permanent free plan.
 
 Always There. Even When You Can't Be.
 
