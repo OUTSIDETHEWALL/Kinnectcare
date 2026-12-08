@@ -79,3 +79,51 @@ export function unpaidPlanDisplay(tiers?: TierBillingStatus | null): UnpaidPlanD
   }
   return { title: 'Free Plan', badge: 'Free Tier', emoji: '🆓' };
 }
+
+export type CourtesyAccessDisplay = {
+  isCourtesy: true;
+  tierName: string;
+  meTitle: string;
+  meBadge: string;
+  manageTitle: string;
+  courtesyUntil: string | null;
+};
+
+/**
+ * Presentation-only detector for expired subscriptions in their 7-day
+ * application courtesy period. Backend sets `application_access_only: true`
+ * alongside Build-83-compatible `plan: "family_plan"` so older builds retain
+ * capacity while newer UI accurately distinguishes courtesy access from an
+ * active paid subscription.
+ */
+export function courtesyAccessDisplay(status?: {
+  application_access_only?: boolean | null;
+  application_access_stage?: string | null;
+  plan_label?: string | null;
+  silver_gold?: TierBillingStatus | null;
+} | null): CourtesyAccessDisplay | null {
+  if (!status?.application_access_only) return null;
+  const stage =
+    status.application_access_stage
+    || status.silver_gold?.billing_access?.stage
+    || status.silver_gold?.financial_state;
+  if (stage !== 'courtesy') return null;
+
+  const rawTier = (status.silver_gold?.tier || '').replace(/^courtesy_/, '').toLowerCase();
+  const tierName =
+    rawTier === 'gold'
+      ? 'Gold'
+      : rawTier === 'silver'
+        ? 'Silver'
+        : (status.plan_label?.trim() || 'Family');
+  const courtesyUntil = status.silver_gold?.billing_access?.courtesy_until || null;
+
+  return {
+    isCourtesy: true,
+    tierName,
+    meTitle: tierName,
+    meBadge: 'Courtesy',
+    manageTitle: `${tierName} — Courtesy Access`,
+    courtesyUntil,
+  };
+}
