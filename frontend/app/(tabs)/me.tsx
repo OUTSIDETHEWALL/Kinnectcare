@@ -23,9 +23,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Modal,
   TextInput, ActivityIndicator, Platform, Switch, Pressable, AppState,
+  KeyboardAvoidingView, useWindowDimensions,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import * as Clipboard from 'expo-clipboard';
@@ -35,6 +36,10 @@ import { useAuth } from '../../src/AuthContext';
 import { api, getBillingStatus, BillingStatus } from '../../src/api';
 import { courtesyAccessDisplay, unpaidPlanDisplay } from '../../src/tierBilling';
 import { APP_NAME, COMPANY_NAME } from '../../src/legal';
+import {
+  getDeleteAccountModalBackdropInsets,
+  getDeleteAccountModalCardMaxHeight,
+} from '../../src/deleteAccountModalLayout';
 import {
   getPushStatus, subscribePushStatus, PushStatus, registerForPushNotifications,
 } from '../../src/push';
@@ -299,6 +304,10 @@ const healthIndicatorStyles = StyleSheet.create({
 export default function MeScreen() {
   const router = useRouter();
   const { user, logout, refreshUser } = useAuth();
+  const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
+  const deleteModalInsets = getDeleteAccountModalBackdropInsets(insets);
+  const deleteModalMaxHeight = getDeleteAccountModalCardMaxHeight(windowHeight, insets);
 
   // Plan card state
   const [billing, setBilling] = useState<BillingStatus | null>(null);
@@ -1577,60 +1586,81 @@ export default function MeScreen() {
       <Modal
         visible={deleteOpen}
         transparent
+        statusBarTranslucent
         animationType="fade"
         onRequestClose={() => !deleting && setDeleteOpen(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard} testID="me-delete-account-modal">
-            <Text style={styles.modalEmoji}>⚠️</Text>
-            <Text style={styles.modalTitle}>Delete your account?</Text>
-            <Text style={styles.modalBody}>
-              This permanently deletes your account and verified personal data:
-              {'\n'}• your linked profile, medications, routines, and check-ins
-              {'\n'}• your registered devices, pending notifications, and sign-in links
-              {'\n\n'}Other family members&apos; information is not deleted. Resolve active SOS incidents and hand off dependent care or family ownership first.
-              {'\n\n'}Resolved SOS history is retained under the 30-day policy. Notifications already in progress may still arrive.
-              {'\n\n'}Unresolved notification or email attempts can delay deletion pending review. Minimal hashed security records are retained to prevent old credentials being reused.
-              {'\n\n'}Cancellation of an existing Stripe subscription is attempted after deletion; it is not guaranteed if the billing service fails.
-              {'\n\n'}Google Play subscriptions must be cancelled in Google Play. Deleting your Kinnship account does not cancel Google Play charges. Cancel in Play before deleting your account.
-              {'\n\n'}
-              This action cannot be undone.
-            </Text>
-            <Text style={styles.modalConfirmLabel}>Type DELETE to confirm</Text>
-            <TextInput
-              testID="me-delete-confirm-input"
-              value={deleteConfirmText}
-              onChangeText={(t) => { setDeleteConfirmText(t); setDeleteError(null); }}
-              autoCapitalize="characters"
-              autoCorrect={false}
-              placeholder="DELETE"
-              placeholderTextColor={Colors.textTertiary}
-              editable={!deleting}
-              style={styles.modalInput}
-            />
-            {deleteError ? <Text style={styles.modalError}>{deleteError}</Text> : null}
-            <TouchableOpacity
-              testID="me-delete-account-confirm"
-              style={[
-                styles.modalDanger,
-                (deleteConfirmText.trim().toUpperCase() !== 'DELETE' || deleting) && { opacity: 0.5 },
-              ]}
-              onPress={performDelete}
-              disabled={deleting || deleteConfirmText.trim().toUpperCase() !== 'DELETE'}
-              activeOpacity={0.85}
+        <View style={[styles.deleteModalBackdrop, deleteModalInsets]}>
+          <KeyboardAvoidingView
+            style={styles.deleteModalKeyboard}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          >
+            <View
+              style={[styles.deleteModalCard, { maxHeight: deleteModalMaxHeight }]}
+              testID="me-delete-account-modal"
             >
-              {deleting ? <ActivityIndicator color={Colors.surface} /> : <Text style={styles.modalDangerText}>Permanently delete account</Text>}
-            </TouchableOpacity>
-            <TouchableOpacity
-              testID="me-delete-account-cancel"
-              style={styles.modalSecondary}
-              onPress={() => !deleting && setDeleteOpen(false)}
-              disabled={deleting}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.modalSecondaryText}>Cancel</Text>
-            </TouchableOpacity>
-          </View>
+              <Text style={styles.deleteModalEmoji}>⚠️</Text>
+              <Text style={styles.modalTitle}>Delete your account?</Text>
+              <ScrollView
+                testID="me-delete-account-scroll"
+                style={styles.deleteModalScroll}
+                contentContainerStyle={styles.deleteModalScrollContent}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator
+                persistentScrollbar
+                nestedScrollEnabled
+              >
+                <Text style={styles.deleteModalBody}>
+                  This permanently deletes your account and verified personal data:
+                  {'\n'}• your linked profile, medications, routines, and check-ins
+                  {'\n'}• your registered devices, pending notifications, and sign-in links
+                  {'\n\n'}Other family members&apos; information is not deleted. Resolve active SOS incidents and hand off dependent care or family ownership first.
+                  {'\n\n'}Resolved SOS history is retained under the 30-day policy. Notifications already in progress may still arrive.
+                  {'\n\n'}Unresolved notification or email attempts can delay deletion pending review. Minimal hashed security records are retained to prevent old credentials being reused.
+                  {'\n\n'}Cancellation of an existing Stripe subscription is attempted after deletion; it is not guaranteed if the billing service fails.
+                  {'\n\n'}Google Play subscriptions must be cancelled in Google Play. Deleting your Kinnship account does not cancel Google Play charges. Cancel in Play before deleting your account.
+                  {'\n\n'}
+                  This action cannot be undone.
+                </Text>
+              </ScrollView>
+              <View style={styles.deleteModalFooter} testID="me-delete-account-actions">
+                <Text style={styles.modalConfirmLabel}>Type DELETE to confirm</Text>
+                <TextInput
+                  testID="me-delete-confirm-input"
+                  value={deleteConfirmText}
+                  onChangeText={(t) => { setDeleteConfirmText(t); setDeleteError(null); }}
+                  autoCapitalize="characters"
+                  autoCorrect={false}
+                  placeholder="DELETE"
+                  placeholderTextColor={Colors.textTertiary}
+                  editable={!deleting}
+                  style={styles.deleteModalInput}
+                />
+                {deleteError ? <Text style={styles.modalError}>{deleteError}</Text> : null}
+                <TouchableOpacity
+                  testID="me-delete-account-confirm"
+                  style={[
+                    styles.deleteModalDanger,
+                    (deleteConfirmText.trim().toUpperCase() !== 'DELETE' || deleting) && { opacity: 0.5 },
+                  ]}
+                  onPress={performDelete}
+                  disabled={deleting || deleteConfirmText.trim().toUpperCase() !== 'DELETE'}
+                  activeOpacity={0.85}
+                >
+                  {deleting ? <ActivityIndicator color={Colors.surface} /> : <Text style={styles.modalDangerText}>Permanently delete account</Text>}
+                </TouchableOpacity>
+                <TouchableOpacity
+                  testID="me-delete-account-cancel"
+                  style={styles.deleteModalSecondary}
+                  onPress={() => !deleting && setDeleteOpen(false)}
+                  disabled={deleting}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.modalSecondaryText}>Cancel</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
         </View>
       </Modal>
     </SafeAreaView>
@@ -1961,6 +1991,64 @@ const styles = StyleSheet.create({
   modalDangerText: { color: Colors.surface, fontSize: 16, fontWeight: '800' },
   modalSecondary: { marginTop: 10, alignItems: 'center', paddingVertical: 12 },
   modalSecondaryText: { color: Colors.textSecondary, fontSize: 15, fontWeight: '600' },
+  deleteModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    paddingHorizontal: 18,
+  },
+  deleteModalKeyboard: {
+    flex: 1,
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteModalCard: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: Colors.surface,
+    borderRadius: 18,
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    paddingBottom: 14,
+    overflow: 'hidden',
+    boxShadow: '0px 12px 28px rgba(0,0,0,0.25)' as any,
+  },
+  deleteModalEmoji: { fontSize: 28, textAlign: 'center', marginBottom: 4 },
+  deleteModalScroll: {
+    flexShrink: 1,
+    minHeight: 80,
+    marginTop: 10,
+    marginBottom: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: Colors.border,
+  },
+  deleteModalScrollContent: {
+    paddingVertical: 10,
+    paddingRight: 4,
+  },
+  deleteModalBody: { fontSize: 13.5, color: Colors.textSecondary, lineHeight: 19 },
+  deleteModalFooter: { flexShrink: 0 },
+  deleteModalInput: {
+    backgroundColor: Colors.background,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 16,
+    fontWeight: '700',
+    color: Colors.textPrimary,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  deleteModalDanger: {
+    marginTop: 12,
+    height: 48,
+    backgroundColor: Colors.error,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteModalSecondary: { marginTop: 6, alignItems: 'center', paddingVertical: 10 },
   billingErrorRow: {
     flexDirection: 'row', alignItems: 'center', gap: 10,
     paddingVertical: 12, flexWrap: 'wrap',
