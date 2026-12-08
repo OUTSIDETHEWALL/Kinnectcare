@@ -39,11 +39,13 @@ jest.mock('react-native', () => ({
   TouchableOpacity: 'TouchableOpacity',
   Pressable: 'Pressable',
   Modal: 'Modal',
+  KeyboardAvoidingView: 'KeyboardAvoidingView',
+  useWindowDimensions: () => ({ width: 390, height: 844 }),
   TextInput: 'TextInput',
   ActivityIndicator: 'ActivityIndicator',
   Switch: 'Switch',
   Alert: { alert: jest.fn() },
-  StyleSheet: { create: (x: any) => x },
+  StyleSheet: { create: (x: any) => x, hairlineWidth: 1 },
   AppState: {
     get currentState() {
       return mockAppStateCurrent;
@@ -79,7 +81,10 @@ jest.mock('expo-router', () => ({
   },
 }));
 
-jest.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }));
+jest.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: 'SafeAreaView',
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
 jest.mock('expo-constants', () => ({
   __esModule: true,
   default: { expoConfig: { version: '1.3.1', android: { versionCode: 85 } } },
