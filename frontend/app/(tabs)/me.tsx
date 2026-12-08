@@ -19,10 +19,10 @@
  * The legacy /settings route is removed as of this build; every entry
  * point in the app now lands here.
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Modal,
-  TextInput, ActivityIndicator, Platform, Switch, Pressable,
+  TextInput, ActivityIndicator, Platform, Switch, Pressable, AppState,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -454,16 +454,60 @@ export default function MeScreen() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // ---- Data loaders ----
-  const loadBilling = useCallback(async () => {
-    setBillingError(false);
-    try {
-      setBilling(await getBillingStatus());
-    } catch (_e) {
-      setBillingError(true);
-    }
+  const billingMountedRef = useRef(true);
+  const billingInFlightRef = useRef<Promise<void> | null>(null);
+  const billingRequestSeqRef = useRef(0);
+
+  useEffect(() => {
+    billingMountedRef.current = true;
+    return () => {
+      billingMountedRef.current = false;
+    };
   }, []);
 
-  useEffect(() => { loadBilling(); }, [loadBilling]);
+  const loadBilling = useCallback(() => {
+    if (billingInFlightRef.current) {
+      return billingInFlightRef.current;
+    }
+    const seq = ++billingRequestSeqRef.current;
+    setBillingError(false);
+    const request = (async () => {
+      try {
+        const nextBilling = await getBillingStatus();
+        if (!billingMountedRef.current || seq !== billingRequestSeqRef.current) return;
+        setBilling(nextBilling);
+      } catch (_e) {
+        if (!billingMountedRef.current || seq !== billingRequestSeqRef.current) return;
+        setBillingError(true);
+      } finally {
+        if (seq === billingRequestSeqRef.current) {
+          billingInFlightRef.current = null;
+        }
+      }
+    })();
+    billingInFlightRef.current = request;
+    return request;
+  }, []);
+
+  // Refresh billing status whenever the Me tab gains focus and when Kinnship
+  // returns from the background while Me is focused.
+  useFocusEffect(
+    useCallback(() => {
+      void loadBilling();
+      let previousAppState = AppState.currentState;
+      const sub = AppState.addEventListener('change', (nextState) => {
+        const returnedToForeground =
+          previousAppState !== 'active' && nextState === 'active';
+        previousAppState = nextState;
+        if (returnedToForeground) {
+          void loadBilling();
+        }
+      });
+      return () => {
+        sub.remove();
+      };
+    }, [loadBilling])
+  );
 
   // Load persisted developer mode preference on first mount.
   useEffect(() => {
