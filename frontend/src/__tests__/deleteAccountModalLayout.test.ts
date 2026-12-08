@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
   getDeleteAccountModalBackdropInsets,
-  getDeleteAccountModalCardMaxHeight,
+  getDeleteAccountModalKeyboardAvoidingProps,
 } from '../deleteAccountModalLayout';
 
 const meSource = readFileSync(join(__dirname, '../../app/(tabs)/me.tsx'), 'utf8');
@@ -25,40 +25,60 @@ describe('Delete Account confirmation modal layout', () => {
     });
   });
 
-  it('caps modal card height inside the visible safe area on compact Android screens', () => {
-    // Compact Samsung phone (~640dp tall, 24dp status bar, 48dp navigation bar)
-    const maxHeight = getDeleteAccountModalCardMaxHeight(640, { top: 24, bottom: 48 });
-    expect(maxHeight).toBe(544);
-    expect(maxHeight + 36 + 60).toBeLessThanOrEqual(640);
+  it('disables KeyboardAvoidingView on Android and uses padding avoidance on iOS', () => {
+    expect(getDeleteAccountModalKeyboardAvoidingProps('android')).toEqual({
+      enabled: false,
+      behavior: undefined,
+    });
+    expect(getDeleteAccountModalKeyboardAvoidingProps('ios')).toEqual({
+      enabled: true,
+      behavior: 'padding',
+    });
+    expect(getDeleteAccountModalKeyboardAvoidingProps('web')).toEqual({
+      enabled: false,
+      behavior: undefined,
+    });
   });
 
-  it('never collapses below a usable minimum height on invalid dimensions', () => {
-    expect(getDeleteAccountModalCardMaxHeight(0, { top: 24, bottom: 48 })).toBe(320);
-    expect(getDeleteAccountModalCardMaxHeight(Number.NaN, {})).toBe(320);
-  });
+  it('uses an Android-stable Modal without statusBarTranslucent, Android height avoidance, or pixel maxHeight', () => {
+    const modalAnchor = meSource.indexOf('testID="me-delete-account-modal"');
+    expect(modalAnchor).toBeGreaterThan(-1);
+    const modalOpenIdx = meSource.lastIndexOf('<Modal', modalAnchor);
+    const modalEndIdx = meSource.indexOf('</Modal>', modalAnchor);
+    expect(modalOpenIdx).toBeGreaterThan(-1);
+    expect(modalEndIdx).toBeGreaterThan(modalAnchor);
+    const modalBlock = meSource.slice(modalOpenIdx, modalEndIdx + '</Modal>'.length);
 
-  it('wraps the Delete Account dialog in keyboard avoidance, safe-area insets, and an independent ScrollView', () => {
-    const modalStart = meSource.indexOf('testID="me-delete-account-modal"');
-    expect(modalStart).toBeGreaterThan(-1);
-    const modalEnd = meSource.indexOf('</Modal>', modalStart);
-    expect(modalEnd).toBeGreaterThan(modalStart);
-    const modalWindow = meSource.slice(Math.max(0, modalStart - 500), modalEnd);
+    // Must not reintroduce the PR #248 Android instability triggers
+    expect(modalBlock).not.toContain('statusBarTranslucent');
+    expect(modalBlock).not.toContain("behavior={Platform.OS === 'ios' ? 'padding' : 'height'}");
+    expect(modalBlock).not.toContain("behavior=\"height\"");
+    expect(modalBlock).not.toContain('deleteModalMaxHeight');
 
-    expect(modalWindow).toContain('KeyboardAvoidingView');
-    expect(modalWindow).toContain("Platform.OS === 'ios' ? 'padding' : 'height'");
-    expect(modalWindow).toContain('deleteModalInsets');
-    expect(modalWindow).toContain('maxHeight: deleteModalMaxHeight');
-    expect(modalWindow).toContain('testID="me-delete-account-scroll"');
-    expect(modalWindow).toContain('keyboardShouldPersistTaps="handled"');
-    expect(modalWindow).toContain('testID="me-delete-account-actions"');
-    expect(modalWindow).toContain('testID="me-delete-confirm-input"');
-    expect(modalWindow).toContain('testID="me-delete-account-confirm"');
-    expect(modalWindow).toContain('testID="me-delete-account-cancel"');
+    // Uses safe-area-padded backdrop + platform-aware KeyboardAvoidingView
+    expect(modalBlock).toContain('deleteModalInsets');
+    expect(modalBlock).toContain('KeyboardAvoidingView');
+    expect(modalBlock).toContain('enabled={deleteModalKeyboardProps.enabled}');
+    expect(modalBlock).toContain('behavior={deleteModalKeyboardProps.behavior}');
 
-    // ScrollView must close BEFORE the fixed footer holding the DELETE input and buttons
-    const scrollCloseIdx = modalWindow.indexOf('</ScrollView>');
-    const actionsIdx = modalWindow.indexOf('testID="me-delete-account-actions"');
-    const confirmIdx = modalWindow.indexOf('testID="me-delete-account-confirm"');
+    // Card height is constrained responsively to 100% of the safe-area-padded backdrop
+    const cardStyleStart = meSource.indexOf('deleteModalCard: {');
+    const cardStyleEnd = meSource.indexOf('},', cardStyleStart);
+    expect(cardStyleStart).toBeGreaterThan(-1);
+    const cardStyleBlock = meSource.slice(cardStyleStart, cardStyleEnd);
+    expect(cardStyleBlock).toContain("maxHeight: '100%'");
+
+    // Independent ScrollView closes BEFORE the fixed confirmation & action footer
+    expect(modalBlock).toContain('testID="me-delete-account-scroll"');
+    expect(modalBlock).toContain('keyboardShouldPersistTaps="handled"');
+    expect(modalBlock).toContain('testID="me-delete-account-actions"');
+    expect(modalBlock).toContain('testID="me-delete-confirm-input"');
+    expect(modalBlock).toContain('testID="me-delete-account-confirm"');
+    expect(modalBlock).toContain('testID="me-delete-account-cancel"');
+
+    const scrollCloseIdx = modalBlock.indexOf('</ScrollView>');
+    const actionsIdx = modalBlock.indexOf('testID="me-delete-account-actions"');
+    const confirmIdx = modalBlock.indexOf('testID="me-delete-account-confirm"');
     expect(scrollCloseIdx).toBeGreaterThan(-1);
     expect(actionsIdx).toBeGreaterThan(scrollCloseIdx);
     expect(confirmIdx).toBeGreaterThan(actionsIdx);
