@@ -10,7 +10,7 @@ import { Colors } from '../src/theme';
 import { api } from '../src/api';
 import { useGoogleBilling } from '../src/useGoogleBilling';
 import { usesGoogleCheckout } from '../src/googlePurchases';
-import { unpaidPlanDisplay } from '../src/tierBilling';
+import { courtesyAccessDisplay, unpaidPlanDisplay } from '../src/tierBilling';
 
 export default function ManageSubscription() {
   const router = useRouter();
@@ -41,7 +41,8 @@ export default function ManageSubscription() {
 
   useEffect(() => { load(); }, [load]);
 
-  const isPaid = status?.plan === 'family_plan' || status?.plan === 'premium';
+  const courtesy = courtesyAccessDisplay(status);
+  const isPaid = (status?.plan === 'family_plan' || status?.plan === 'premium') && !courtesy;
   const googleOwned = status?.billing_provider === 'google_play';
   const familyBeneficiary = status?.is_billing_owner === false && isPaid;
   const cancellingAtEnd = !!status?.cancel_at_period_end;
@@ -56,6 +57,9 @@ export default function ManageSubscription() {
   const renewalLabel = cpe ? new Date(cpe).toLocaleDateString(undefined, {
     weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
   }) : null;
+  const courtesyEndLabel = courtesy?.courtesyUntil
+    ? new Date(courtesy.courtesyUntil).toLocaleString()
+    : null;
   const intervalLabel = status?.interval === 'year' ? 'Annual' : (status?.interval === 'month' ? 'Monthly' : '');
   const priceLabel = (() => {
     const cents = status?.paid_plan?.amount_cents;
@@ -221,19 +225,32 @@ export default function ManageSubscription() {
           <>
             {/* Current plan card */}
             <View style={[styles.planCard, isPaid && styles.planCardPaid]}>
-              <Text style={styles.planEmoji}>{isPaid ? '👨‍👩‍👧‍👦' : unpaidPlanDisplay(tiers).emoji}</Text>
+              <Text style={styles.planEmoji}>
+                {isPaid ? '👨‍👩‍👧‍👦' : courtesy ? '🛡️' : unpaidPlanDisplay(tiers).emoji}
+              </Text>
               <Text
                 style={[styles.planName, isPaid && styles.planNamePaid]}
                 testID="current-plan-name"
               >
-                {isPaid ? (tierPlanName || 'Family Plan') : unpaidPlanDisplay(tiers).title}
+                {isPaid
+                  ? (tierPlanName || 'Family Plan')
+                  : courtesy
+                    ? courtesy.manageTitle
+                    : unpaidPlanDisplay(tiers).title}
               </Text>
               {isPaid && (
                 <Text style={[styles.planSub, styles.planSubPaid]}>
                   {intervalLabel}{priceLabel ? ` · ${priceLabel}/${status?.interval === 'year' ? 'year' : 'month'}` : ''}
                 </Text>
               )}
-              {!isPaid && (
+              {!isPaid && courtesy && (
+                <Text style={styles.planSub} testID="courtesy-plan-sub">
+                  {courtesyEndLabel
+                    ? `Full courtesy access ends ${courtesyEndLabel}`
+                    : 'Your paid subscription has ended. Courtesy access is active.'}
+                </Text>
+              )}
+              {!isPaid && !courtesy && (
                 <Text style={styles.planSub}>
                   {tiers?.available
                     ? (tiers.member_limit === 0 ? 'No paid subscription — your existing records are preserved.'
@@ -242,6 +259,17 @@ export default function ManageSubscription() {
                 </Text>
               )}
             </View>
+
+            {/* Courtesy expiration details */}
+            {courtesy && courtesyEndLabel && (
+              <View style={styles.infoCard}>
+                <Text style={styles.infoLabel}>⏳ Courtesy access ends</Text>
+                <Text style={styles.infoValue} testID="courtesy-end-date">{courtesyEndLabel}</Text>
+                <Text style={styles.warnNote}>
+                  Your Google Play subscription has expired. Safety-only protection follows after this date unless you resubscribe.
+                </Text>
+              </View>
+            )}
 
             {/* Renewal info */}
             {isPaid && renewalLabel && (
@@ -325,7 +353,9 @@ export default function ManageSubscription() {
             activeOpacity={0.85}
             style={styles.primaryBtn}
           >
-            <Text style={styles.primaryBtnText}>Upgrade to Family Plan</Text>
+            <Text style={styles.primaryBtnText}>
+              {courtesy ? 'Review Plans / Resubscribe' : 'Upgrade to Family Plan'}
+            </Text>
           </TouchableOpacity>
         )}
 

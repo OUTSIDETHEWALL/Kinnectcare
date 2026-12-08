@@ -33,7 +33,7 @@ import { Icon } from '../../src/Icon';
 import { Colors } from '../../src/theme';
 import { useAuth } from '../../src/AuthContext';
 import { api, getBillingStatus, BillingStatus } from '../../src/api';
-import { unpaidPlanDisplay } from '../../src/tierBilling';
+import { courtesyAccessDisplay, unpaidPlanDisplay } from '../../src/tierBilling';
 import { APP_NAME, COMPANY_NAME } from '../../src/legal';
 import {
   getPushStatus, subscribePushStatus, PushStatus, registerForPushNotifications,
@@ -988,10 +988,18 @@ export default function MeScreen() {
   // ---- Derived data ----
 
   const unpaidDisplay = unpaidPlanDisplay(billing?.silver_gold);
-  const planLabel =
-    billing?.plan === 'family_plan'
+  const courtesyDisplay = courtesyAccessDisplay(billing);
+  const isActivePaid = billing?.plan === 'family_plan' && !courtesyDisplay;
+  const planLabel = courtesyDisplay
+    ? courtesyDisplay.meTitle
+    : isActivePaid
       ? (billing?.plan_label || (billing?.interval === 'year' ? 'Annual Plan' : 'Monthly Plan'))
       : unpaidDisplay.title;
+  const planBadgeLabel = courtesyDisplay
+    ? courtesyDisplay.meBadge
+    : isActivePaid
+      ? '✓ Active'
+      : unpaidDisplay.badge;
   const limitLine = billing
     ? billing.member_limit === null
       ? `${billing.member_count} members · unlimited`
@@ -1120,7 +1128,7 @@ export default function MeScreen() {
 
         {/* Plan */}
         <SectionLabel>Plan</SectionLabel>
-        <View style={[styles.planCard, billing?.plan === 'family_plan' && styles.planCardPaid]}>
+        <View style={[styles.planCard, isActivePaid && styles.planCardPaid]}>
           {billingError && !billing ? (
             <View style={styles.billingErrorRow} testID="me-billing-error">
               <Icon name="cloud-offline-outline" size={20} color={Colors.error} />
@@ -1132,19 +1140,43 @@ export default function MeScreen() {
           ) : (
             <>
           <View style={styles.planNameRow}>
-            <Text style={styles.planName}>{planLabel}</Text>
-            <View style={[styles.planBadge, billing?.plan === 'family_plan' && styles.planBadgePaid]}>
-              <Text style={[styles.planBadgeText, billing?.plan === 'family_plan' && { color: Colors.surface }]}>
-                {billing?.plan === 'family_plan' ? '✓ Active' : unpaidDisplay.badge}
+            <Text style={styles.planName} testID="me-plan-name">{planLabel}</Text>
+            <View style={[styles.planBadge, isActivePaid && styles.planBadgePaid]}>
+              <Text testID="me-plan-badge" style={[styles.planBadgeText, isActivePaid && { color: Colors.surface }]}>
+                {planBadgeLabel}
               </Text>
             </View>
           </View>
-          <Text style={styles.planLimit}>{limitLine}</Text>
-          {billing?.plan === 'family_plan' && billing?.current_period_end ? (
+          <Text style={styles.planLimit} testID="me-plan-limit">{limitLine}</Text>
+          {courtesyDisplay?.courtesyUntil ? (
+            <Text style={styles.planRenewal} testID="me-courtesy-ends">
+              Full courtesy access ends {new Date(courtesyDisplay.courtesyUntil).toLocaleString()}
+            </Text>
+          ) : isActivePaid && billing?.current_period_end ? (
             <Text style={styles.planRenewal}>Renews {new Date(billing.current_period_end).toLocaleDateString()}</Text>
           ) : null}
 
-          {billing?.plan !== 'family_plan' ? (
+          {courtesyDisplay ? (
+            <>
+              <TouchableOpacity
+                testID="me-review-plans"
+                style={styles.planCtaPrimary}
+                onPress={() => router.push('/upgrade')}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.planCtaPrimaryText}>Review Plans</Text>
+                <Text style={styles.planCtaPrimaryArrow}>›</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="me-manage-plan-courtesy"
+                style={styles.planCtaSecondary}
+                onPress={() => router.push('/manage-subscription')}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.planCtaSecondaryText}>Manage Subscription ›</Text>
+              </TouchableOpacity>
+            </>
+          ) : !isActivePaid ? (
             <>
               <Text style={styles.planPitch}>
                 Silver supports 3 people and Gold supports 9, including the owner. Both include the same safety features. See store pricing and availability.
