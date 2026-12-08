@@ -28,7 +28,7 @@ function findPlan(s: BillingStatus | null, interval: 'month' | 'year'): PaidPlan
 }
 
 const FEATURES = [
-  '✓  Unlimited family members',
+  '✓  Silver (up to 3 people) or Gold (up to 9 people)',
   '✓  Daily check-ins & SOS',
   '✓  Medications & routines',
   '✓  Weekly compliance charts',
@@ -91,7 +91,7 @@ export default function UpgradeScreen() {
         setStatus(verified);
         Alert.alert(
           verified.plan === 'family_plan' ? 'Subscription Active' : 'Purchase pending verification',
-          verified.plan === 'family_plan' ? 'Welcome to Kinnship Family Plan!' : 'Your purchase will be rechecked. Please do not purchase again.',
+          verified.plan === 'family_plan' ? 'Your Kinnship subscription is now active.' : 'Your purchase will be rechecked. Please do not purchase again.',
         );
         return;
       }
@@ -119,7 +119,7 @@ export default function UpgradeScreen() {
       const verified = await google.restore();
       setStatus(verified);
       Alert.alert('Restore complete', verified.plan === 'family_plan'
-        ? 'Family Plan access is available.' : 'No active purchase was found for this Kinnship account.');
+        ? 'Your subscription access is available.' : 'No active purchase was found for this Kinnship account.');
     } catch (e: any) {
       Alert.alert('Could not restore', e?.response?.data?.detail || e?.message || 'Try again later.');
     } finally { setRestoring(false); }
@@ -133,22 +133,12 @@ export default function UpgradeScreen() {
   };
 
   const isPaid = status?.plan === 'family_plan';
-  // Hardcoded fallback pricing — used if the /billing/status request fails so
-  // the upgrade CTAs are NEVER missing (the actual price is also re-validated
-  // server-side at checkout). Keep these in sync with backend billing.py.
-  const FALLBACK_MONTHLY: PaidPlan = {
-    interval: 'month', label: 'Monthly', amount_cents: 1199,
-    currency: 'usd', product_name: 'Kinnship Family Plan',
-    is_recommended: false, savings_cents: 0,
-  };
-  const FALLBACK_ANNUAL: PaidPlan = {
-    interval: 'year', label: 'Annual', amount_cents: 9999,
-    currency: 'usd', product_name: 'Kinnship Family Plan',
-    is_recommended: true, savings_cents: 4389,
-  };
-  const monthly = findPlan(status, 'month') || FALLBACK_MONTHLY;
-  const annual = findPlan(status, 'year') || FALLBACK_ANNUAL;
-  const savings = (status?.annual_savings_cents || annual?.savings_cents || 4389);
+  // Never hardcode legacy fallback dollar prices ($11.99 / $43.89 savings) on
+  // the client; render only server-supplied plan prices for legacy Stripe
+  // accounts and live store prices for Silver/Gold Google Play accounts.
+  const monthly = findPlan(status, 'month');
+  const annual = findPlan(status, 'year');
+  const savings = status?.annual_savings_cents ?? annual?.savings_cents ?? 0;
   const savingsLabel = savings > 0 ? `Save ${formatPrice(savings)}` : null;
 
   if (status?.silver_gold?.available) {
@@ -227,14 +217,14 @@ export default function UpgradeScreen() {
                 accessibilityLabel="Kinnship shield and checkmark logo"
               />
               <Text style={styles.heroTitle}>
-                {isPaid ? 'Kinnship Family Plan' : androidStripeRetired ? 'Kinnship subscriptions' : 'Upgrade to Family Plan'}
+                {isPaid ? (status?.plan_label || 'Your Subscription') : 'Kinnship Subscriptions'}
               </Text>
               <Text style={styles.heroSub}>
                 {isPaid
-                  ? `You're on the ${status?.plan_label || 'Family Plan'}. All premium features are unlocked.`
+                  ? `You're on the ${status?.plan_label || 'active subscription'}. All safety and caregiving features are unlocked.`
                   : androidStripeRetired
                   ? 'New Android subscriptions use Google Play. Your current access is unchanged.'
-                  : 'Unlock unlimited family members and every premium feature. Cancel anytime.'}
+                  : 'Choose Silver (up to 3 people) or Gold (up to 9 people). Both include all safety and caregiving features.'}
               </Text>
               {isPaid && status?.current_period_end ? (
                 <Text style={styles.periodLine}>
@@ -289,7 +279,8 @@ export default function UpgradeScreen() {
                   </View>
                 ) : (
                   <>
-                {/* Annual plan (recommended, highlighted) */}
+                {annual ? (
+                /* Annual plan (recommended, highlighted) */
                 <PlanOption
                   testID="upgrade-plan-annual"
                   title="Annual"
@@ -303,8 +294,10 @@ export default function UpgradeScreen() {
                   submitting={submitting === 'year'}
                   onPress={() => onUpgrade('year')}
                 />
+                ) : null}
 
-                {/* Monthly plan */}
+                {monthly ? (
+                /* Monthly plan */
                 <PlanOption
                   testID="upgrade-plan-monthly"
                   title="Monthly"
@@ -315,6 +308,15 @@ export default function UpgradeScreen() {
                   submitting={submitting === 'month'}
                   onPress={() => onUpgrade('month')}
                 />
+                ) : null}
+
+                {!annual && !monthly ? (
+                  <View style={styles.errorBanner} testID="upgrade-prices-unavailable">
+                    <Text style={styles.errorBannerText}>
+                      Subscription pricing is currently unavailable. Pull to refresh or try again in a moment.
+                    </Text>
+                  </View>
+                ) : null}
                   </>
                 )}
               </>
@@ -322,7 +324,7 @@ export default function UpgradeScreen() {
               <View style={styles.activePlanCard} testID="upgrade-current-plan">
                 <Text style={styles.activePlanEyebrow}>YOUR CURRENT PLAN</Text>
                 <Text style={styles.activePlanTitle}>
-                  {status?.plan_label || 'Family Plan'}
+                  {status?.plan_label || 'Active Subscription'}
                 </Text>
                 <Text style={styles.activePlanPrice}>
                   {status?.paid_plan ? (

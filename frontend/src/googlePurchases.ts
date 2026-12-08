@@ -114,7 +114,7 @@ export function purchaseGooglePlan(interval: 'month' | 'year', userId: string, c
     if (!usesGoogleCheckout({ google_billing: { purchases_enabled: binding.purchases_enabled } } as BillingStatus)) {
       throw new Error('New Google Play purchases are paused. No purchase was started.');
     }
-    if (!binding.can_purchase) throw new Error('Your account or family already has Family Plan access.');
+    if (!binding.can_purchase) throw new Error('Your account or family already has an active subscription.');
     const offerings = await Purchases.getOfferings();
     check();
     const selected = selectPlans(offerings.current?.availablePackages || [], binding.products)[interval];
