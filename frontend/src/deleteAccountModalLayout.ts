@@ -3,9 +3,13 @@ export type SafeAreaVerticalInsets = {
   bottom?: number;
 };
 
+export type DeleteAccountKeyboardAvoidingProps = {
+  enabled: boolean;
+  behavior?: 'padding';
+};
+
 const MIN_VERTICAL_EDGE_PADDING = 16;
 const EXTRA_SAFE_AREA_CLEARANCE = 12;
-const MIN_MODAL_CARD_HEIGHT = 320;
 
 function sanitizeInset(value?: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
@@ -23,13 +27,16 @@ export function getDeleteAccountModalBackdropInsets(insets: SafeAreaVerticalInse
   };
 }
 
-export function getDeleteAccountModalCardMaxHeight(
-  windowHeight: number,
-  insets: SafeAreaVerticalInsets,
-): number {
-  const { paddingTop, paddingBottom } = getDeleteAccountModalBackdropInsets(insets);
-  if (!Number.isFinite(windowHeight) || windowHeight <= 0) {
-    return MIN_MODAL_CARD_HEIGHT;
+/**
+ * Android Modal windows already resize/pan natively for the soft keyboard.
+ * Enabling KeyboardAvoidingView with behavior="height" on Android inside a
+ * Modal conflicts with native IME layout and causes vertical jumps / clipping.
+ */
+export function getDeleteAccountModalKeyboardAvoidingProps(
+  platformOS: string,
+): DeleteAccountKeyboardAvoidingProps {
+  if (platformOS === 'ios') {
+    return { enabled: true, behavior: 'padding' };
   }
-  return Math.max(MIN_MODAL_CARD_HEIGHT, Math.floor(windowHeight - paddingTop - paddingBottom));
+  return { enabled: false, behavior: undefined };
 }

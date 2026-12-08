@@ -23,7 +23,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Modal,
   TextInput, ActivityIndicator, Platform, Switch, Pressable, AppState,
-  KeyboardAvoidingView, useWindowDimensions,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -38,7 +38,7 @@ import { courtesyAccessDisplay, unpaidPlanDisplay } from '../../src/tierBilling'
 import { APP_NAME, COMPANY_NAME } from '../../src/legal';
 import {
   getDeleteAccountModalBackdropInsets,
-  getDeleteAccountModalCardMaxHeight,
+  getDeleteAccountModalKeyboardAvoidingProps,
 } from '../../src/deleteAccountModalLayout';
 import {
   getPushStatus, subscribePushStatus, PushStatus, registerForPushNotifications,
@@ -305,9 +305,8 @@ export default function MeScreen() {
   const router = useRouter();
   const { user, logout, refreshUser } = useAuth();
   const insets = useSafeAreaInsets();
-  const { height: windowHeight } = useWindowDimensions();
   const deleteModalInsets = getDeleteAccountModalBackdropInsets(insets);
-  const deleteModalMaxHeight = getDeleteAccountModalCardMaxHeight(windowHeight, insets);
+  const deleteModalKeyboardProps = getDeleteAccountModalKeyboardAvoidingProps(Platform.OS);
 
   // Plan card state
   const [billing, setBilling] = useState<BillingStatus | null>(null);
@@ -1586,17 +1585,17 @@ export default function MeScreen() {
       <Modal
         visible={deleteOpen}
         transparent
-        statusBarTranslucent
         animationType="fade"
         onRequestClose={() => !deleting && setDeleteOpen(false)}
       >
         <View style={[styles.deleteModalBackdrop, deleteModalInsets]}>
           <KeyboardAvoidingView
             style={styles.deleteModalKeyboard}
-            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            enabled={deleteModalKeyboardProps.enabled}
+            behavior={deleteModalKeyboardProps.behavior}
           >
             <View
-              style={[styles.deleteModalCard, { maxHeight: deleteModalMaxHeight }]}
+              style={styles.deleteModalCard}
               testID="me-delete-account-modal"
             >
               <Text style={styles.deleteModalEmoji}>⚠️</Text>
@@ -2005,6 +2004,7 @@ const styles = StyleSheet.create({
   deleteModalCard: {
     width: '100%',
     maxWidth: 380,
+    maxHeight: '100%',
     backgroundColor: Colors.surface,
     borderRadius: 18,
     paddingHorizontal: 20,
