@@ -3,6 +3,7 @@ import TestRenderer, { act } from 'react-test-renderer';
 import {
   COMPANY_NAME,
   COMPANY_LEGAL_IDENTITY,
+  LEGAL_EFFECTIVE_DATE,
   PRIVACY_POLICY,
   TERMS_OF_SERVICE,
 } from '../legal';
@@ -173,10 +174,14 @@ describe('Pre-launch in-app legal disclosures', () => {
     expect(termsText).not.toContain('State of Delaware');
   });
 
-  test('Privacy Policy discloses Google Play Billing, RevenueCat, legacy Stripe, and preserves SOS retention', () => {
+  test('Privacy Policy discloses Google Play Billing, RevenueCat, legacy Stripe, biometrics, and preserves SOS retention', () => {
+    expect(LEGAL_EFFECTIVE_DATE).toBe('December 8, 2026');
     expect(privacyText).toContain('Google Play Billing');
     expect(privacyText).toContain('RevenueCat');
     expect(privacyText).toContain('Stripe solely for existing legacy');
+    expect(privacyText).toContain('Biometric Authentication');
+    expect(privacyText).toContain('Biometric data is never collected, stored, transmitted, or processed');
+    expect(privacyText).toContain('Bullhead City, Arizona');
     expect(privacyText).toContain('30 days after they are resolved');
     expect(privacyText).toContain('Active, unresolved SOS records are not subject to this 30-day expiration');
     expect(privacyText).not.toContain('11.99');
