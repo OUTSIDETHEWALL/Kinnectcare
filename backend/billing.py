@@ -630,6 +630,8 @@ async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_
     tier_status = await tiers.status(db, user_doc["id"], refresh_legacy_group=group_paid is None)
     if tier_status is not None:
         payload["silver_gold"] = tier_status
+        if tier_status["can_purchase"] or tier_status["can_replace"]:
+            payload["google_billing"]["purchases_enabled"] = True
         limit = tier_status["member_limit"]
         payload.update(
             member_limit=limit, member_count=tier_status["member_count"],
