@@ -79,6 +79,13 @@ def _collapse_id(data: dict) -> Optional[str]:
         if stage in ("family_alert",):
             return f"med_{digest}_family"
         return f"med_{digest}_due"
+    if t == "medication_refill" and rid:
+        cycle = data.get("refill_cycle_id")
+        if cycle is None:
+            return None
+        occurrence = "\x1f".join((str(rid), str(cycle)))
+        digest = hashlib.sha256(occurrence.encode("utf-8")).hexdigest()[:24]
+        return f"refill_{digest}"
     if t == "routine" and rid:
         slot = data.get("slot_time")
         local_date = data.get("local_date")
