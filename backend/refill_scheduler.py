@@ -336,7 +336,8 @@ async def record_due_refill(db, reminder_id: str, gid: str, now: datetime) -> in
             "created_at": now,
         })
 
-        # Create a single family-visible alert with zero location data.
+        # Create a single alert with zero location data. When caregiver
+        # notifications are disabled, scope alert visibility to the patient.
         await tx.alerts.insert_one({
             "id": alert_id,
             "owner_id": rem["owner_id"],
@@ -350,6 +351,7 @@ async def record_due_refill(db, reminder_id: str, gid: str, now: datetime) -> in
             "reminder_id": reminder_id,
             "refill_cycle_id": due["cycle_id"],
             "next_refill_date": due["target_date"],
+            "patient_only_user_id": None if notify_caregivers else member.get("user_id"),
             "acknowledged": False,
             "resolved": False,
             "created_at": now,

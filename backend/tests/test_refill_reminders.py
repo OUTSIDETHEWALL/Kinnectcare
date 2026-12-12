@@ -577,3 +577,131 @@ async def test_stale_notifications_suppressed_on_delete_disable_and_family_leave
     await db.users.update_one({"id": "owner"}, {"$set": {"family_group_id": "g_other"}})
     await rs.process_pending(db, send=sender, quiet=lambda u: False, now=t0 + timedelta(minutes=20))
     assert len(sender.calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_caregiver_opt_out_persists_across_edits_and_mark_refilled_and_hides_alert(db):
+    rem = await server.create_reminder(
+        server.ReminderCreate(
+            member_id="m1",
+            title="PrivateMed",
+            times=[{"time": "08:00"}],
+            refill_enabled=True,
+            next_refill_date="2026-12-20",
+            refill_reminder_days=7,
+            notify_caregivers_on_refill=False,
+        ),
+        current=_owner_user(),
+    )
+    assert rem.notify_caregivers_on_refill is False
+
+    # Edit title/dosage only -> caregiver opt-out persists
+    e1 = await server.update_reminder(
+        rem.id,
+        server.ReminderUpdate(title="PrivateMed 20mg"),
+        current=_owner_user(),
+    )
+    assert e1.notify_caregivers_on_refill is False
+
+    # Edit next_refill_date / advance days without toggling caregivers -> opt-out persists
+    e2 = await server.update_reminder(
+        rem.id,
+        server.ReminderUpdate(next_refill_date="2026-12-22", refill_reminder_days=5),
+        current=_owner_user(),
+    )
+    assert e2.notify_caregivers_on_refill is False
+
+    # Fire cycle -> only patient receives push, and alert is scoped to patient_only_user_id
+    sender = Sender()
+    await rs.process_pending(
+        db, send=sender, quiet=lambda u: False, now=datetime(2026, 12, 17, 16, 0, tzinfo=timezone.utc)
+    )
+    assert len(sender.calls) == 1
+    assert sender.calls[0][0] == ["ExponentPushToken[patient-token]"]
+    alert = await db.alerts.find_one({"type": "medication_refill", "reminder_id": rem.id})
+    assert alert["patient_only_user_id"] == "patient"
+
+    # Patient sees alert in GET /alerts; caregiver does NOT see patient-only refill alert
+    patient_alerts = await server.list_alerts(current=_patient_user())
+    owner_alerts = await server.list_alerts(current=_owner_user())
+    assert any(a.type == "medication_refill" for a in patient_alerts)
+    assert not any(a.type == "medication_refill" for a in owner_alerts)
+
+    # Mark as Refilled -> caregiver opt-out STILL persists into next cycle
+    refilled = await server.mark_reminder_refilled(
+        rem.id,
+        server.ReminderRefillComplete(next_refill_date="2027-01-21"),
+        current=_patient_user(),
+    )
+    assert refilled.notify_caregivers_on_refill is False
+
+
+@pytest.mark.asyncio
+async def test_repeated_mark_as_refilled_is_idempotent_and_does_not_skip_cycles(db):
+    rem = await server.create_reminder(
+        server.ReminderCreate(
+            member_id="m1",
+            title="IdempotentMed",
+            times=[{"time": "08:00"}],
+            refill_enabled=True,
+            next_refill_date="2026-12-20",
+            refill_reminder_days=7,
+            notify_caregivers_on_refill=True,
+        ),
+        current=_owner_user(),
+    )
+    assert rem.refill_cycle_id == 1
+
+    first = await server.mark_reminder_refilled(
+        rem.id,
+        server.ReminderRefillComplete(next_refill_date="2027-01-20"),
+        current=_owner_user(),
+    )
+    second = await server.mark_reminder_refilled(
+        rem.id,
+        server.ReminderRefillComplete(next_refill_date="2027-01-20"),
+        current=_owner_user(),
+    )
+    third = await server.mark_reminder_refilled(
+        rem.id,
+        server.ReminderRefillComplete(next_refill_date="2027-01-20"),
+        current=_patient_user(),
+    )
+    assert first.refill_cycle_id == 2
+    assert second.refill_cycle_id == 2
+    assert third.refill_cycle_id == 2
+    assert first.last_refilled_at == second.last_refilled_at == third.last_refilled_at
+
+
+@pytest.mark.asyncio
+async def test_removed_caregiver_cannot_receive_pending_refill_notification(db):
+    await server.create_reminder(
+        server.ReminderCreate(
+            member_id="m1",
+            title="CaregiverRemovedMed",
+            times=[{"time": "08:00"}],
+            refill_enabled=True,
+            next_refill_date="2026-12-20",
+            refill_reminder_days=7,
+            notify_caregivers_on_refill=True,
+        ),
+        current=_owner_user(),
+    )
+    t0 = datetime(2026, 12, 13, 16, 0, tzinfo=timezone.utc)
+    sender = Sender()
+    # Defer during quiet hours so deliveries are queued
+    await rs.process_pending(db, send=sender, quiet=lambda u: True, now=t0)
+    assert await db.refill_deliveries.count_documents({"state": "pending"}) == 3
+
+    # Remove caregiver2 from family g1 before quiet hours end
+    await db.users.update_one({"id": "caregiver2"}, {"$set": {"family_group_id": "g_removed"}})
+
+    # Deliver after quiet hours -> caregiver2 is suppressed, patient & owner receive
+    await rs.process_pending(db, send=sender, quiet=lambda u: False, now=t0 + timedelta(minutes=20))
+    sent_tokens = {c[0][0] for c in sender.calls}
+    assert "ExponentPushToken[caregiver2-token]" not in sent_tokens
+    assert sent_tokens == {
+        "ExponentPushToken[patient-token]",
+        "ExponentPushToken[owner-token]",
+    }
+

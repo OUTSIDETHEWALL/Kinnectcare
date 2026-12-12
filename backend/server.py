@@ -4279,7 +4279,15 @@ async def update_checkin_settings(member_id: str, data: CheckinSettings, current
 async def list_alerts(current=Depends(get_current_user)):
     await detect_missed_checkins(current["family_group_id"], current)
     docs = await sh.read_family_alerts(db, current["id"], current["family_group_id"])
-    return [Alert(**d) for d in docs]
+    filtered = [
+        d for d in docs
+        if not (
+            d.get("type") == "medication_refill"
+            and d.get("patient_only_user_id")
+            and d.get("patient_only_user_id") != current["id"]
+        )
+    ]
+    return [Alert(**d) for d in filtered]
 
 
 @api_router.post("/alerts/{alert_id}/ack")
@@ -4638,6 +4646,16 @@ async def mark_reminder_refilled(
             refill_reminder_days=days_val,
             notify_caregivers_on_refill=caregivers_val,
         )
+        # Idempotency guard: repeated or retried Mark as Refilled requests with
+        # the exact same next refill configuration must not advance multiple cycles.
+        if (
+            rem.get("refill_enabled") is True
+            and rem.get("last_refilled_at") is not None
+            and rem.get("next_refill_date") == refill_cfg["next_refill_date"]
+            and rem.get("refill_reminder_days") == refill_cfg["refill_reminder_days"]
+            and bool(rem.get("notify_caregivers_on_refill")) == refill_cfg["notify_caregivers_on_refill"]
+        ):
+            return rem
         await tx.reminders.update_one(
             {"id": reminder_id, "family_group_id": gid},
             {
