@@ -10,6 +10,12 @@ import { Colors } from '../../src/theme';
 import { api, TimeSlot } from '../../src/api';
 import { TimeSlotsEditor, isValidHHMM } from '../../src/TimeSlotsEditor';
 import { useFamilyGroupRole } from '../../src/useFamilyGroupRole';
+import {
+  RefillReminderFields,
+  createInitialRefillState,
+  RefillFormState,
+} from '../../src/RefillReminderFields';
+import { parseIsoDateLocal } from '../../src/refillUtils';
 
 export default function AddMedication() {
   const router = useRouter();
@@ -18,6 +24,7 @@ export default function AddMedication() {
   const [name, setName] = useState('');
   const [dosage, setDosage] = useState('');
   const [slots, setSlots] = useState<TimeSlot[]>([{ time: '08:00', label: 'Morning' }]);
+  const [refill, setRefill] = useState<RefillFormState>(() => createInitialRefillState());
   const [loading, setLoading] = useState(false);
 
   const onSubmit = async () => {
@@ -30,6 +37,10 @@ export default function AddMedication() {
         return;
       }
     }
+    if (refill.refillEnabled && !parseIsoDateLocal(refill.nextRefillDate)) {
+      Alert.alert('Invalid refill date', 'Please select a valid next refill date.');
+      return;
+    }
     setLoading(true);
     try {
       await api.post('/reminders', {
@@ -38,6 +49,14 @@ export default function AddMedication() {
         dosage: dosage.trim() || null,
         category: 'medication',
         times: slots.map(s => ({ time: s.time, label: s.label || null })),
+        refill_enabled: refill.refillEnabled,
+        ...(refill.refillEnabled
+          ? {
+              next_refill_date: refill.nextRefillDate,
+              refill_reminder_days: refill.refillReminderDays,
+              notify_caregivers_on_refill: refill.notifyCaregiversOnRefill,
+            }
+          : {}),
       });
       router.back();
     } catch (e: any) {
@@ -90,6 +109,8 @@ export default function AddMedication() {
           <Text style={styles.label}>Reminder times</Text>
           <Text style={styles.subhelp}>Add as many custom times as you need. Each time has an optional label.</Text>
           <TimeSlotsEditor slots={slots} onChange={setSlots} testIDPrefix="add-med" />
+
+          <RefillReminderFields value={refill} onChange={setRefill} testIDPrefix="add-med-refill" />
 
           <TouchableOpacity
             testID="add-med-submit"

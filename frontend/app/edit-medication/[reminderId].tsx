@@ -10,6 +10,12 @@ import { Colors } from '../../src/theme';
 import { api, TimeSlot, Reminder } from '../../src/api';
 import { TimeSlotsEditor, isValidHHMM } from '../../src/TimeSlotsEditor';
 import { useFamilyGroupRole } from '../../src/useFamilyGroupRole';
+import {
+  RefillReminderFields,
+  createInitialRefillState,
+  RefillFormState,
+} from '../../src/RefillReminderFields';
+import { parseIsoDateLocal } from '../../src/refillUtils';
 
 export default function EditMedication() {
   const router = useRouter();
@@ -19,6 +25,7 @@ export default function EditMedication() {
   const [dosage, setDosage] = useState('');
   const [slots, setSlots] = useState<TimeSlot[]>([]);
   const [category, setCategory] = useState<'medication' | 'routine'>('medication');
+  const [refill, setRefill] = useState<RefillFormState>(() => createInitialRefillState());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -35,6 +42,7 @@ export default function EditMedication() {
           setDosage(found.dosage || '');
           setSlots(found.times.length > 0 ? found.times : [{ time: '08:00', label: null }]);
           setCategory(found.category);
+          setRefill(createInitialRefillState(found));
           setDataLoaded(true);
         } else {
           // Reminder not found in list — treat as load error so the form
@@ -58,12 +66,30 @@ export default function EditMedication() {
         return;
       }
     }
+    if (category === 'medication' && refill.refillEnabled && !parseIsoDateLocal(refill.nextRefillDate)) {
+      Alert.alert('Invalid refill date', 'Please select a valid next refill date.');
+      return;
+    }
     setSaving(true);
     try {
       await api.put(`/reminders/${reminderId}`, {
         title: name.trim(),
         dosage: dosage.trim() || null,
         times: slots.map(s => ({ time: s.time, label: s.label || null })),
+        ...(category === 'medication'
+          ? {
+              refill_enabled: refill.refillEnabled,
+              ...(refill.refillEnabled
+                ? {
+                    next_refill_date: refill.nextRefillDate,
+                    refill_reminder_days: refill.refillReminderDays,
+                    notify_caregivers_on_refill: refill.notifyCaregiversOnRefill,
+                  }
+                : {
+                    notify_caregivers_on_refill: false,
+                  }),
+            }
+          : {}),
       });
       router.back();
     } catch (e: any) {
@@ -123,6 +149,7 @@ export default function EditMedication() {
             setDosage(found.dosage || '');
             setSlots(found.times.length > 0 ? found.times : [{ time: '08:00', label: null }]);
             setCategory(found.category);
+            setRefill(createInitialRefillState(found));
             setDataLoaded(true);
           } else {
             setLoadError(true);
@@ -203,6 +230,10 @@ export default function EditMedication() {
           <Text style={styles.label}>Reminder times</Text>
           <Text style={styles.subhelp}>Edit, add, or remove times — each can have an optional label.</Text>
           <TimeSlotsEditor slots={slots} onChange={setSlots} testIDPrefix="edit-med" />
+
+          {!isRoutine && (
+            <RefillReminderFields value={refill} onChange={setRefill} testIDPrefix="edit-med-refill" />
+          )}
 
           <TouchableOpacity
             testID="edit-med-submit"

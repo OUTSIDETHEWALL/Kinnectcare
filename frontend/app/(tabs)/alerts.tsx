@@ -15,7 +15,7 @@ import { useAlertInbox } from '../../src/useAlertInbox';
 function alertIcon(type: string) {
   if (type === 'missed_checkin') return 'time-outline';
   if (type === 'low_battery') return 'battery-dead-outline';
-  if (type === 'medication') return 'medical-outline';
+  if (type === 'medication' || type === 'medication_refill') return 'medical-outline';
   if (type === 'sos') return 'warning-outline';
   return 'alert-circle-outline';
 }

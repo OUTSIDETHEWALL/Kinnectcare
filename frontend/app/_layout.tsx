@@ -564,6 +564,17 @@ function RootNav() {
       }
       return;
     }
+    if (t === 'medication_refill') {
+      if (typeof data?.member_id === 'string' && data.member_id) {
+        const dest = `/member/${data.member_id}`;
+        __logRoute(dest);
+        router.replace(dest as any);
+      } else {
+        __logRoute('/(tabs)/alerts');
+        router.replace('/(tabs)/alerts');
+      }
+      return;
+    }
     if (t === 'medication') {
       // Caregiver and ambiguous legacy pushes open the family inbox, where
       // acknowledgment cannot falsely assert that another person took a dose.

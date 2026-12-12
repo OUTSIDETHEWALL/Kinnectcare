@@ -70,6 +70,7 @@ import invitation_presentation
 import sms
 import med_scheduler
 import checkin_scheduler
+import refill_scheduler
 import geocoding
 
 # Module-level set of fire-and-forget background tasks (SOS fanout, etc.).
@@ -446,9 +447,15 @@ class Reminder(BaseModel):
     refill_reminder_days: Optional[int] = None
     last_refill_at: Optional[datetime] = None
     run_out_at: Optional[datetime] = None
+    # ---- Date-based refill reminders (medication category only, opt-in) ----
+    refill_enabled: bool = False
+    next_refill_date: Optional[str] = None
+    notify_caregivers_on_refill: bool = False
+    refill_cycle_id: int = 0
+    last_refilled_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-    @field_serializer("last_marked_at", "last_refill_at", "run_out_at", "created_at", when_used='json')
+    @field_serializer("last_marked_at", "last_refill_at", "run_out_at", "last_refilled_at", "created_at", when_used='json')
     def _ser_dt(self, v: Optional[datetime]) -> Optional[str]:
         return _to_utc_iso(v)
 
@@ -468,6 +475,10 @@ class ReminderCreate(BaseModel):
     category: str = "medication"
     dosage: Optional[str] = None
     times: List[TimeSlot] = Field(default_factory=list)
+    refill_enabled: bool = False
+    next_refill_date: Optional[str] = None
+    refill_reminder_days: Optional[int] = None
+    notify_caregivers_on_refill: Optional[bool] = None
     @field_validator("times", mode="before")
     @classmethod
     def _coerce_times(cls, v):
@@ -478,6 +489,10 @@ class ReminderUpdate(BaseModel):
     title: Optional[str] = None
     dosage: Optional[str] = None
     times: Optional[List[TimeSlot]] = None
+    refill_enabled: Optional[bool] = None
+    next_refill_date: Optional[str] = None
+    refill_reminder_days: Optional[int] = None
+    notify_caregivers_on_refill: Optional[bool] = None
 
     @field_validator("times", mode="before")
     @classmethod
@@ -485,6 +500,12 @@ class ReminderUpdate(BaseModel):
         if v is None:
             return None
         return _coerce_time_list(v)
+
+
+class ReminderRefillComplete(BaseModel):
+    next_refill_date: str
+    refill_reminder_days: Optional[int] = None
+    notify_caregivers_on_refill: Optional[bool] = None
 
 
 class ReminderMark(BaseModel):
@@ -4453,11 +4474,23 @@ async def create_reminder(data: ReminderCreate, current=Depends(get_current_user
         if parse_hhmm(slot.time) is None:
             raise HTTPException(status_code=400, detail=f"Invalid time format: {slot.time}")
     times = data.times or []
+    refill_cfg = refill_scheduler.validate_refill_config(
+        category=data.category,
+        refill_enabled=data.refill_enabled,
+        next_refill_date=data.next_refill_date,
+        refill_reminder_days=data.refill_reminder_days,
+        notify_caregivers_on_refill=data.notify_caregivers_on_refill,
+    )
 
     rem = Reminder(
         owner_id=current["id"], family_group_id=current["family_group_id"], member_id=data.member_id, member_name=member["name"],
         category=data.category, title=data.title, dosage=data.dosage,
         times=times, time=times[0].time if times else "",
+        refill_enabled=refill_cfg["refill_enabled"],
+        next_refill_date=refill_cfg["next_refill_date"],
+        refill_reminder_days=refill_cfg["refill_reminder_days"],
+        notify_caregivers_on_refill=refill_cfg["notify_caregivers_on_refill"],
+        refill_cycle_id=1 if refill_cfg["refill_enabled"] else 0,
     )
     await fw.insert_record(db, "reminders", rem.model_dump(), actor_id=current["id"], owner=True)
     return rem
@@ -4466,7 +4499,8 @@ async def create_reminder(data: ReminderCreate, current=Depends(get_current_user
 @api_router.put("/reminders/{reminder_id}", response_model=Reminder)
 async def update_reminder(reminder_id: str, data: ReminderUpdate, current=Depends(get_current_user)):
     await require_family_owner(current)
-    rem = await db.reminders.find_one({"id": reminder_id, "family_group_id": current["family_group_id"]}, {"_id": 0})
+    gid = current["family_group_id"]
+    rem = await db.reminders.find_one({"id": reminder_id, "family_group_id": gid}, {"_id": 0})
     if not rem:
         raise HTTPException(status_code=404, detail="Reminder not found")
     update: dict = {}
@@ -4481,15 +4515,142 @@ async def update_reminder(reminder_id: str, data: ReminderUpdate, current=Depend
         update["times"] = [s.model_dump() for s in data.times]
         update["time"] = data.times[0].time if data.times else ""
 
-    if update:
-        await db.reminders.update_one(
-            {"id": reminder_id, "family_group_id": current["family_group_id"]},
-            {"$set": update},
+    refill_fields_touched = bool(
+        data.model_fields_set
+        & {"refill_enabled", "next_refill_date", "refill_reminder_days", "notify_caregivers_on_refill"}
+    )
+    suppress_refill = False
+    bump_cycle = False
+    if refill_fields_touched:
+        effective_enabled = (
+            data.refill_enabled
+            if "refill_enabled" in data.model_fields_set and data.refill_enabled is not None
+            else bool(rem.get("refill_enabled", False))
         )
+        effective_date = (
+            data.next_refill_date
+            if "next_refill_date" in data.model_fields_set
+            else rem.get("next_refill_date")
+        )
+        effective_days = (
+            data.refill_reminder_days
+            if "refill_reminder_days" in data.model_fields_set
+            else rem.get("refill_reminder_days")
+        )
+        effective_caregivers = (
+            data.notify_caregivers_on_refill
+            if "notify_caregivers_on_refill" in data.model_fields_set
+            else (None if (effective_enabled and not rem.get("refill_enabled")) else rem.get("notify_caregivers_on_refill"))
+        )
+        refill_cfg = refill_scheduler.validate_refill_config(
+            category=rem.get("category", "medication"),
+            refill_enabled=effective_enabled,
+            next_refill_date=effective_date,
+            refill_reminder_days=effective_days,
+            notify_caregivers_on_refill=effective_caregivers,
+        )
+        update.update(refill_cfg)
+        schedule_changed = (
+            bool(rem.get("refill_enabled", False)) != refill_cfg["refill_enabled"]
+            or rem.get("next_refill_date") != refill_cfg["next_refill_date"]
+            or rem.get("refill_reminder_days") != refill_cfg["refill_reminder_days"]
+        )
+        if schedule_changed:
+            suppress_refill = True
+            bump_cycle = True
+
+    if update:
+        if refill_fields_touched:
+            now = datetime.now(timezone.utc)
+
+            async def apply_update(tx):
+                await fw.actor_in_family(tx, current["id"], gid, owner=True)
+                op: dict = {"$set": update}
+                if bump_cycle:
+                    op["$inc"] = {"refill_cycle_id": 1}
+                await tx.reminders.update_one({"id": reminder_id, "family_group_id": gid}, op)
+                if suppress_refill:
+                    reason = "refill_disabled" if not update.get("refill_enabled") else "refill_rescheduled"
+                    await refill_scheduler.suppress_reminder_deliveries(
+                        tx, gid=gid, reminder_id=reminder_id, now=now, reason=reason,
+                    )
+
+            await fw.run(db, [gid], apply_update)
+        else:
+            await db.reminders.update_one(
+                {"id": reminder_id, "family_group_id": gid},
+                {"$set": update},
+            )
     doc = await db.reminders.find_one(
-        {"id": reminder_id, "family_group_id": current["family_group_id"]},
+        {"id": reminder_id, "family_group_id": gid},
         {"_id": 0},
     )
+    return Reminder.model_validate(doc)
+
+
+@api_router.post("/reminders/{reminder_id}/refill", response_model=Reminder)
+async def mark_reminder_refilled(
+    reminder_id: str,
+    body: ReminderRefillComplete,
+    current=Depends(get_current_user),
+):
+    """Mark a medication as refilled and schedule the next refill date."""
+    gid = current["family_group_id"]
+    now = datetime.now(timezone.utc)
+
+    async def complete_refill(tx):
+        await fw.actor_in_family(tx, current["id"], gid)
+        rem = await tx.reminders.find_one(
+            {"id": reminder_id, "family_group_id": gid},
+            {"_id": 0},
+        )
+        if not rem:
+            raise HTTPException(status_code=404, detail="Reminder not found")
+        if rem.get("category") != "medication":
+            raise HTTPException(status_code=400, detail="Refill reminders are only supported for medications.")
+        member = await tx.members.find_one(
+            {"id": rem["member_id"], "family_group_id": gid},
+            {"_id": 0},
+        )
+        if not member:
+            raise HTTPException(status_code=404, detail="Member not found")
+        if member.get("user_id") != current["id"]:
+            await fw.actor_in_family(tx, current["id"], gid, owner=True)
+
+        days_val = (
+            body.refill_reminder_days
+            if body.refill_reminder_days is not None
+            else (rem.get("refill_reminder_days") or refill_scheduler.DEFAULT_ADVANCE_DAYS)
+        )
+        caregivers_val = (
+            body.notify_caregivers_on_refill
+            if body.notify_caregivers_on_refill is not None
+            else (
+                bool(rem.get("notify_caregivers_on_refill"))
+                if rem.get("refill_enabled")
+                else True
+            )
+        )
+        refill_cfg = refill_scheduler.validate_refill_config(
+            category="medication",
+            refill_enabled=True,
+            next_refill_date=body.next_refill_date,
+            refill_reminder_days=days_val,
+            notify_caregivers_on_refill=caregivers_val,
+        )
+        await tx.reminders.update_one(
+            {"id": reminder_id, "family_group_id": gid},
+            {
+                "$set": {**refill_cfg, "last_refilled_at": now},
+                "$inc": {"refill_cycle_id": 1},
+            },
+        )
+        await refill_scheduler.suppress_reminder_deliveries(
+            tx, gid=gid, reminder_id=reminder_id, now=now, reason="refill_completed",
+        )
+        return await tx.reminders.find_one({"id": reminder_id, "family_group_id": gid}, {"_id": 0})
+
+    doc = await fw.run(db, [gid], complete_refill)
     return Reminder.model_validate(doc)
 
 
@@ -5313,6 +5474,9 @@ async def delete_reminder(reminder_id: str, current=Depends(get_current_user)):
         deleted = await tx.reminders.delete_one(scope)
         if deleted.deleted_count != 1:
             raise HTTPException(409, "Reminder changed.")
+        await refill_scheduler.suppress_reminder_deliveries(
+            tx, gid=gid, reminder_id=reminder_id, now=datetime.now(timezone.utc), reason="reminder_deleted",
+        )
         return {"ok": True, "med_notifications_deleted": n.deleted_count,
                 "medication_occurrences_deleted": occurrences.deleted_count}
 
@@ -7446,6 +7610,7 @@ async def health():
 _med_scheduler: Optional[med_scheduler.MedicationScheduler] = None
 _med_scheduler_ready = False
 _checkin_scheduler: Optional[checkin_scheduler.CheckinScheduler] = None
+_refill_scheduler: Optional[refill_scheduler.RefillScheduler] = None
 
 
 @api_router.post("/medications/_tick")
@@ -7857,7 +8022,10 @@ async def _migrate_family_groups():
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    global _med_scheduler, _med_scheduler_ready, _RECOVERY_RECEIPT_WORKER, _checkin_scheduler
+    global _med_scheduler, _med_scheduler_ready, _RECOVERY_RECEIPT_WORKER, _checkin_scheduler, _refill_scheduler
+    if _refill_scheduler:
+        await _refill_scheduler.stop()
+        _refill_scheduler = None
     if _checkin_scheduler:
         await _checkin_scheduler.stop()
         _checkin_scheduler = None
@@ -7886,6 +8054,27 @@ async def _start_checkin_scheduler():
         db, send=send_expo_push_with_tickets, quiet=_is_in_quiet_hours,
     )
     _checkin_scheduler.start()
+
+
+@app.on_event("startup")
+async def _start_refill_scheduler():
+    """Start the isolated medication refill reminder worker after ensuring its indexes."""
+    global _refill_scheduler
+    _refill_scheduler = None
+    try:
+        await refill_scheduler.ensure_indexes(db)
+    except Exception as e:
+        logger.error(f"refill_scheduler safety indexes unavailable; worker disabled: {e}")
+        return
+    try:
+        _refill_scheduler = refill_scheduler.RefillScheduler(
+            db, send=send_expo_push_with_tickets, quiet=_is_in_quiet_hours,
+        )
+        _refill_scheduler.start()
+        logger.info("Medication refill scheduler started.")
+    except Exception as e:
+        _refill_scheduler = None
+        logger.warning(f"Medication refill scheduler failed to start: {e}")
 
 
 @app.on_event("startup")

@@ -390,7 +390,7 @@ export type Alert = {
   id: string;
   member_id: string;
   member_name: string;
-  type: 'missed_checkin' | 'low_battery' | 'low_battery_warning' | 'medication' | 'routine' | 'sos';
+  type: 'missed_checkin' | 'low_battery' | 'low_battery_warning' | 'medication' | 'medication_refill' | 'routine' | 'sos';
   battery_stage?: 'low' | 'critical' | null;
   severity: 'critical' | 'warning' | 'info';
   title: string;
@@ -443,7 +443,23 @@ export type Reminder = {
   refill_reminder_days?: number | null;
   last_refill_at?: string | null;
   run_out_at?: string | null;
+  // Date-based refill reminders (medication only, opt-in)
+  refill_enabled?: boolean;
+  next_refill_date?: string | null;
+  notify_caregivers_on_refill?: boolean;
+  refill_cycle_id?: number;
+  last_refilled_at?: string | null;
 };
+
+export async function markMedicationRefilled(
+  reminderId: string,
+  nextRefillDate: string,
+): Promise<Reminder> {
+  const r = await api.post(`/reminders/${encodeURIComponent(reminderId)}/refill`, {
+    next_refill_date: nextRefillDate,
+  });
+  return r.data;
+}
 
 export type CheckIn = {
   id: string;

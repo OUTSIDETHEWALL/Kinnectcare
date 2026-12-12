@@ -28,6 +28,8 @@ import {
   sendCheckinRequest, listCheckinsForMember, listCheckinRequestsForMember,
   CheckIn as CheckInRecord, CheckinRequest,
 } from '../../src/api';
+import { getRefillStatus } from '../../src/refillUtils';
+import { MarkRefilledModal } from '../../src/MarkRefilledModal';
 
 const INTERVAL_OPTIONS = [2, 4, 6, 8, 12] as const;
 type CheckinMode = 'fixed' | 'interval' | 'disabled';
@@ -51,6 +53,7 @@ export default function MemberDetail() {
   const [showCheckinSettings, setShowCheckinSettings] = useState(false);
   const [checkinTimeline, setCheckinTimeline] = useState<Array<{ kind: 'checkin'; item: CheckInRecord } | { kind: 'request'; item: CheckinRequest }>>([]);
   const [sendingRequest, setSendingRequest] = useState(false);
+  const [refillModalReminder, setRefillModalReminder] = useState<Reminder | null>(null);
   const loadVersion = useRef(0);
   const focused = useRef(false);
   const ownerKey = `${user?.id}:${id}`;
@@ -641,7 +644,18 @@ export default function MemberDetail() {
           {meds.length === 0 ? (
             <Text style={styles.emptyText}>No medications yet.{canManageReminders ? ' Tap Add to create one.' : ''}</Text>
           ) : meds.map(r => (
-            <ReminderRow key={r.id} reminder={r} busy={pendingMarks.includes(r.id)} canMark={isOwnMemberRecord} canManage={canManageReminders} onMark={markReminder} onDelete={deleteReminder} onEdit={(rid) => router.push(`/edit-medication/${rid}`)} />
+            <ReminderRow
+              key={r.id}
+              reminder={r}
+              busy={pendingMarks.includes(r.id)}
+              canMark={isOwnMemberRecord}
+              canManage={canManageReminders}
+              canRefill={canManageCheckin}
+              onMark={markReminder}
+              onDelete={deleteReminder}
+              onEdit={(rid) => router.push(`/edit-medication/${rid}`)}
+              onMarkRefilled={(rem) => setRefillModalReminder(rem)}
+            />
           ))}
 
           {history && history.totals && history.totals.logged > 0 && (
@@ -689,24 +703,35 @@ export default function MemberDetail() {
           <Text style={styles.checkinText}>{sendingRequest ? 'Sending…' : `Are You OK?`}</Text>
         </TouchableOpacity>
        ) : null}
+
+      <MarkRefilledModal
+        reminder={refillModalReminder}
+        onClose={() => setRefillModalReminder(null)}
+        onRefilled={() => {
+          load().catch(() => {});
+        }}
+      />
     </SafeAreaView>
   );
 }
 
-function ReminderRow({ reminder, canMark, canManage, busy = false, onMark, onDelete, onEdit }: {
+function ReminderRow({ reminder, canMark, canManage, canRefill = false, busy = false, onMark, onDelete, onEdit, onMarkRefilled }: {
   reminder: Reminder;
   canMark: boolean;
   canManage: boolean;
+  canRefill?: boolean;
   busy?: boolean;
   onMark: (id: string, s: 'taken' | 'missed') => void;
   onDelete: (id: string, title: string) => void;
   onEdit: (id: string) => void;
+  onMarkRefilled?: (rem: Reminder) => void;
 }) {
   const isTaken = reminder.status === 'taken';
   const isMissed = reminder.status === 'missed';
   const timeStr = (reminder.times && reminder.times.length > 0
     ? reminder.times.map(t => t.label ? `${t.label} ${formatTime12(t.time)}` : formatTime12(t.time))
     : [formatTime12(reminder.time)]).filter(Boolean).join(' · ');
+  const refillStatus = reminder.category === 'medication' ? getRefillStatus(reminder) : null;
 
   return (
     <View testID={`reminder-${reminder.id}`} style={styles.reminderCard}>
@@ -718,6 +743,34 @@ function ReminderRow({ reminder, canMark, canManage, busy = false, onMark, onDel
         {reminder.dosage ? <Text style={styles.reminderSub}>{reminder.dosage}</Text> : null}
         <Text style={styles.reminderTime}>🕐 {timeStr}</Text>
         {isMissed && <Text style={styles.missedTag}>⚠ Missed — family alerted</Text>}
+        {refillStatus ? (
+          <View style={styles.refillRow}>
+            <Text
+              testID={`refill-status-${reminder.id}`}
+              style={[
+                styles.refillBadge,
+                refillStatus.state === 'overdue'
+                  ? styles.refillBadgeOverdue
+                  : refillStatus.state === 'due_today' || refillStatus.state === 'upcoming'
+                    ? styles.refillBadgeUpcoming
+                    : styles.refillBadgeScheduled,
+              ]}
+            >
+              {refillStatus.state === 'overdue' ? '⚠ ' : '📅 '}
+              {refillStatus.label}
+            </Text>
+            {canRefill && onMarkRefilled ? (
+              <TouchableOpacity
+                testID={`mark-refilled-${reminder.id}`}
+                onPress={() => onMarkRefilled(reminder)}
+                activeOpacity={0.8}
+                style={styles.refillActionBtn}
+              >
+                <Text style={styles.refillActionText}>Mark as Refilled</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
       </View>
       <View style={styles.reminderActions}>
         {canMark ? <TouchableOpacity
@@ -850,6 +903,13 @@ const styles = StyleSheet.create({
   reminderSub: { fontSize: 13, color: Colors.textSecondary, marginTop: 2, marginLeft: 24 },
   reminderTime: { fontSize: 12, color: Colors.textTertiary, marginTop: 2, marginLeft: 24 },
   missedTag: { fontSize: 12, color: Colors.warning, fontWeight: '700', marginTop: 4, marginLeft: 24 },
+  refillRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 6, marginLeft: 24 },
+  refillBadge: { fontSize: 12, fontWeight: '700', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, overflow: 'hidden' },
+  refillBadgeOverdue: { backgroundColor: Colors.errorBg, color: Colors.error },
+  refillBadgeUpcoming: { backgroundColor: Colors.warningBg, color: Colors.warning },
+  refillBadgeScheduled: { backgroundColor: Colors.background, color: Colors.textSecondary },
+  refillActionBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, backgroundColor: Colors.tertiary, borderWidth: 1, borderColor: Colors.primary },
+  refillActionText: { fontSize: 11, fontWeight: '700', color: Colors.primary },
   reminderActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   markBtn: { width: 36, height: 36, borderRadius: 12, backgroundColor: Colors.background, borderWidth: 1, borderColor: Colors.border, alignItems: 'center', justifyContent: 'center' },
   markBtnTakenActive: { backgroundColor: Colors.success, borderColor: Colors.success },
