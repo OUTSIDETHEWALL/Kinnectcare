@@ -375,6 +375,10 @@ class FamilyMember(BaseModel):
     # Diagnostic-only end-to-end trace for the latest accepted coordinate.
     # Caregiver clients append fetch/store/render timestamps locally.
     location_pipeline: Optional[Dict[str, Any]] = None
+    # System-wide phone Location Services state from Transistor providerchange
+    # telemetry (True = enabled, False = confirmed disabled, None = unknown).
+    location_services_enabled: Optional[bool] = None
+    location_services_updated_at: Optional[datetime] = None
     # Build XX — Battery telemetry from the monitored device (expo-battery).
     # Reported in every location PUT so caregivers can see why uploads may
     # eventually stop.  None for rows written before this build.
@@ -394,7 +398,7 @@ class FamilyMember(BaseModel):
     # device presence was introduced continue to deserialize unchanged.
     device_presence_at: Optional[datetime] = None
 
-    @field_serializer("last_seen", "created_at", "checkin_interval_started_at", "captured_at", "coordinate_captured_at", "battery_updated_at", "device_presence_at", when_used='json')
+    @field_serializer("last_seen", "created_at", "checkin_interval_started_at", "captured_at", "coordinate_captured_at", "location_services_updated_at", "battery_updated_at", "device_presence_at", when_used='json')
     def _ser_dt(self, v: Optional[datetime]) -> Optional[str]:
         return _to_utc_iso(v)
 
@@ -2165,7 +2169,16 @@ async def update_my_preferences(data: PreferencesUpdate, current=Depends(get_cur
         # location — the next real upload will do that naturally.
         if "location_sharing_enabled" in set_doc:
             enabled = set_doc["location_sharing_enabled"]
-            member_update: dict = {"location_sharing_enabled": enabled}
+            member_update: dict = {
+                "location_sharing_enabled": enabled,
+                # Clear provider status and advance the monotonic high-water mark
+                # on every toggle so historical provider telemetry captured before
+                # OFF/ON cannot restore a previously cleared status.
+                "location_services_enabled": None,
+                "location_services_updated_at": _normalize_battery_timestamp(
+                    datetime.now(timezone.utc)
+                ),
+            }
             if not enabled:
                 # Immediate visible clear across all family devices.
                 member_update.update({
@@ -2392,7 +2405,8 @@ def _member_location_view(doc: dict, current: dict, authority: dict) -> dict:
         # A read may have fetched the old tuple before an await/withdrawal.
         # Do not return it beside a redacted pipeline or a stale ON flag.
         for field in ("latitude", "longitude", "location_name",
-                      "captured_at", "coordinate_captured_at"):
+                      "captured_at", "coordinate_captured_at",
+                      "location_services_enabled", "location_services_updated_at"):
             view[field] = None
         view["location_sharing_enabled"] = (
             authority.get("location_sharing_enabled") is True
@@ -3049,6 +3063,52 @@ async def _confirm_battery_state(
     )
 
 
+async def _accept_location_services_telemetry(
+    *,
+    member_id: str,
+    family_group_id: str,
+    user_id: Optional[str],
+    consent_generation: int,
+    enabled: bool,
+    incoming_ts: datetime,
+) -> bool:
+    """Atomically record monotonic phone Location Services state.
+
+    Enforces the same consent fence and strict `$lt` timestamp guard as
+    location publication so older buffered provider replays or historical
+    telemetry from before a Location Sharing toggle cannot overwrite a
+    newer state.
+    """
+    incoming_ts = _normalize_battery_timestamp(incoming_ts)
+    consent_condition = _location_consent_condition(consent_generation)
+    filter_doc: Dict[str, Any] = {
+        "id": member_id,
+        "family_group_id": family_group_id,
+        "user_id": user_id,
+        "location_sharing_enabled": consent_condition["location_sharing_enabled"],
+        "$and": [
+            *consent_condition["$and"],
+            {
+                "$or": [
+                    {"location_services_updated_at": None},
+                    {"location_services_updated_at": {"$exists": False}},
+                    {"location_services_updated_at": {"$lt": incoming_ts}},
+                ]
+            },
+        ],
+    }
+    result = await db.members.update_one(
+        filter_doc,
+        {
+            "$set": {
+                "location_services_enabled": enabled,
+                "location_services_updated_at": incoming_ts,
+            }
+        },
+    )
+    return bool(result.modified_count or result.matched_count)
+
+
 async def _resolve_open_battery_alerts(member_id: str, family_group_id: str) -> None:
     """Resolve every open battery alert for a member, regardless of tier."""
     now_utc = datetime.now(timezone.utc)
@@ -3677,6 +3737,11 @@ async def update_member_location(member_id: str, data: LocationUpdate, current=D
     raw_heading  = _flt("heading")
     raw_provider = _extras.get("provider") or _nest.get("provider")
     raw_event    = _extras.get("event")
+    provider_enabled: Optional[bool] = (
+        raw_provider["enabled"]
+        if isinstance(raw_provider, dict) and isinstance(raw_provider.get("enabled"), bool)
+        else None
+    )
 
     if raw_accuracy is not None:
         update["gps_accuracy"] = raw_accuracy
@@ -3729,10 +3794,13 @@ async def update_member_location(member_id: str, data: LocationUpdate, current=D
             battery_updated_at=_batt_incoming_ts,
         )
 
-    # Strip map-visible coordinate fields for replay catch-up points.
+    # Strip map-visible coordinate fields for replay catch-up points and
+    # confirmed disabled-provider events (so the last known location and its
+    # original capture timestamp are preserved when Location Services turn off).
     # last_seen + captured_at remain in `update` so heartbeat monitoring
     # and the $lt guard both continue to advance correctly.
-    if coord_suppressed:
+    _suppress_coords = coord_suppressed or provider_enabled is False
+    if _suppress_coords:
         update.pop("latitude", None)
         update.pop("longitude", None)
         update.pop("location_name", None)
@@ -3742,7 +3810,7 @@ async def update_member_location(member_id: str, data: LocationUpdate, current=D
     # caregiver's /members → store → map evidence.  The SDK payload does not
     # expose an HTTP-send timestamp, so upload_at is explicitly stamped at the
     # first server observation and its provenance is retained.
-    if incoming_captured_at is not None and not coord_suppressed:
+    if incoming_captured_at is not None and not _suppress_coords:
         update["location_pipeline"] = {
             # Same immutable authority as the coordinate CAS; never refreshed
             # from a later read or implicitly granted to legacy snapshots.
@@ -3860,11 +3928,41 @@ async def update_member_location(member_id: str, data: LocationUpdate, current=D
              "user_id": target.get("user_id")},
             {"$set": {"last_seen": server_now}},
         )
-        doc = await db.members.find_one({"id": member_id}, {"_id": 0})
     else:
         write_accepted   = True
         rejection_reason = "replay_suppressed" if coord_suppressed else None
-        doc = await db.members.find_one({"id": member_id}, {"_id": 0})
+
+    # Phone Location Services state (independent of coordinate promotion so
+    # providerchange(enabled=False) is recorded even if its attached coords
+    # were older, while buffered/cached/heartbeat fixes can never clear it).
+    if incoming_captured_at is not None:
+        if provider_enabled is not None:
+            await _accept_location_services_telemetry(
+                member_id=member_id,
+                family_group_id=current["family_group_id"],
+                user_id=target.get("user_id"),
+                consent_generation=consent_generation,
+                enabled=provider_enabled,
+                incoming_ts=incoming_captured_at,
+            )
+        elif (
+            write_accepted
+            and not coord_suppressed
+            and raw_event != "heartbeat"
+            and _extras.get("sample") is not True
+            and _extras.get("is_cached") is not True
+            and _nest.get("is_cached") is not True
+        ):
+            await _accept_location_services_telemetry(
+                member_id=member_id,
+                family_group_id=current["family_group_id"],
+                user_id=target.get("user_id"),
+                consent_generation=consent_generation,
+                enabled=True,
+                incoming_ts=incoming_captured_at,
+            )
+
+    doc = await db.members.find_one({"id": member_id}, {"_id": 0})
     if doc and isinstance(doc.get("location_pipeline"), dict):
         doc["location_pipeline"] = {
             **doc["location_pipeline"],

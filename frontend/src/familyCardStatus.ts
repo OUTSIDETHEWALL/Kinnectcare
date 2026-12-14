@@ -53,12 +53,16 @@ export function getFamilyCardStatus(
       }, nowMs)
     : null;
 
+  const locationServicesDisabled =
+    member.location_sharing_enabled !== false &&
+    member.location_services_enabled === false;
+
   // GPS age alone is never a danger/disconnection verdict. Preserve real
   // critical incidents and use only a subtle amber indication after an hour.
   const indicator: FamilyCardStatus['indicator'] = member.location_sharing_enabled === false ? 'private'
     : member.status === 'critical' || issues.some(issue => issue.severity === 'critical') || device.kind === 'not-responding' ? 'danger'
     : member.status === 'warning' || issues.length > 0 || device.kind === 'delayed'
-      || locationStatus.kind === 'stale' ? 'warning'
+      || locationStatus.kind === 'stale' || locationServicesDisabled ? 'warning'
     : member.status !== 'healthy' || device.kind !== 'healthy' || locationStatus.kind === 'unknown' ? 'unknown'
     : locationStatus.kind === 'neutral' ? 'neutral'
     : 'healthy';
@@ -67,10 +71,15 @@ export function getFamilyCardStatus(
     indicator,
     device,
     contactLabel,
-    locationLabel: locationStatus.kind === 'fresh' ? 'Location' : 'Last known location',
+    locationLabel: !locationServicesDisabled && locationStatus.kind === 'fresh'
+      ? 'Location'
+      : 'Last known location',
     locationTone: locationStatus.kind,
-    gpsWarning: member.location_sharing_enabled !== false && locationStatus.kind === 'stale'
-      ? 'Location may be outdated.' : null,
+    gpsWarning: locationServicesDisabled
+      ? 'Phone Location Services turned off'
+      : member.location_sharing_enabled !== false && locationStatus.kind === 'stale'
+        ? 'Location may be outdated.'
+        : null,
     locationAgeLabel: coordinateAt
       ? `Last location captured ${formatContactAge(coordinateAt, nowMs)}`
       : 'Capture time unavailable',

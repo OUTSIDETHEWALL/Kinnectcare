@@ -230,4 +230,71 @@ describe('Family card caregiver presentation', () => {
     };
     expect(getFamilyCardStatus(member(), [medication], NOW).hasActiveProblem).toBe(true);
   });
+
+  it('shows Phone Location Services turned off immediately with amber warning while keeping device, battery, and last known location independent', () => {
+    expect(getFamilyCardStatus(member({
+      location_services_enabled: false,
+      coordinate_captured_at: ago(5),
+      device_presence_at: ago(1),
+      battery_level: 0.82,
+      battery_updated_at: ago(1),
+    }), [], NOW)).toMatchObject({
+      indicator: 'warning',
+      gpsWarning: 'Phone Location Services turned off',
+      device: { kind: 'healthy', label: 'Device communicating' },
+      battery: { statusText: 'Battery 82%' },
+      locationLabel: 'Last known location',
+      locationAgeLabel: 'Last location captured 5 min ago',
+      hasActiveProblem: false,
+    });
+  });
+
+  it('replaces the generic stale warning when Location Services are confirmed disabled', () => {
+    expect(getFamilyCardStatus(member({
+      location_services_enabled: false,
+      coordinate_captured_at: ago(180),
+    }), [], NOW)).toMatchObject({
+      indicator: 'warning',
+      gpsWarning: 'Phone Location Services turned off',
+      locationLabel: 'Last known location',
+      locationAgeLabel: 'Last location captured 3 hrs ago',
+    });
+  });
+
+  it('retains generic stale-location behavior when Location Services status is enabled or unknown', () => {
+    for (const state of [true, null, undefined] as const) {
+      expect(getFamilyCardStatus(member({
+        location_services_enabled: state,
+        coordinate_captured_at: ago(180),
+      }), [], NOW)).toMatchObject({
+        indicator: 'warning',
+        gpsWarning: 'Location may be outdated.',
+      });
+      expect(getFamilyCardStatus(member({
+        location_services_enabled: state,
+        coordinate_captured_at: ago(5),
+      }), [], NOW)).toMatchObject({
+        indicator: 'healthy',
+        gpsWarning: null,
+      });
+    }
+  });
+
+  it('preserves Location Sharing Off privacy state and critical danger precedence', () => {
+    expect(getFamilyCardStatus(member({
+      location_sharing_enabled: false,
+      location_services_enabled: false,
+    }), [], NOW)).toMatchObject({
+      indicator: 'private',
+      gpsWarning: null,
+    });
+
+    expect(getFamilyCardStatus(member({
+      status: 'critical',
+      location_services_enabled: false,
+    }), [], NOW)).toMatchObject({
+      indicator: 'danger',
+      gpsWarning: 'Phone Location Services turned off',
+    });
+  });
 });
