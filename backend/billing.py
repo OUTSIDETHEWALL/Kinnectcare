@@ -637,7 +637,7 @@ async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_
             member_limit=limit, member_count=tier_status["member_count"],
             members_remaining=None if limit is None else max(0, limit - tier_status["member_count"]),
         )
-        if tier_status["owns_subscription"] and not stripe_owned:
+        if tier_status["owns_subscription"] and not stripe_eligible:
             payload.update(billing_provider="google_play", is_billing_owner=True,
                            manage_url="https://play.google.com/store/account/subscriptions")
             payload["billing_providers"] = ["google_play"]
@@ -653,6 +653,7 @@ async def build_status_payload(user_doc: dict, db, free_limit: int = FREE_LIMIT_
                 billing_provider="google_play", current_period_end=tier_status["current_period_end"]
                 or tier_status["paid_through"],
                 cancel_at_period_end=tier_status["cancel_at_period_end"],
+                paid_plan=None,
                 manage_url="https://play.google.com/store/account/subscriptions",
                 is_billing_owner=tier_status["is_sponsor"],
             )

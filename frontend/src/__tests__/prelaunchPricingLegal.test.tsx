@@ -10,6 +10,7 @@ import {
 
 const mockGetBillingStatus = jest.fn();
 const mockPush = jest.fn();
+let mockTierOptions: Array<{ id: string; tier: 'silver' | 'gold'; period: 'month' | 'year'; price: string }> = [];
 
 jest.mock('../api', () => ({
   getBillingStatus: () => mockGetBillingStatus(),
@@ -30,7 +31,7 @@ jest.mock('../useGoogleBilling', () => ({
 }));
 jest.mock('../useTierBilling', () => ({
   useTierBilling: () => ({
-    options: [],
+    options: mockTierOptions,
     loadingPrices: false,
     busy: false,
     error: null,
@@ -156,6 +157,102 @@ describe('Pre-launch pricing cleanup', () => {
     const rendered = JSON.stringify(tree!.toJSON());
     expect(rendered).not.toContain('Upgrade to Family Plan');
     expect(rendered).not.toContain('11.99');
+  });
+
+  test.each([
+    ['silver', 'month', '$4.99', 'Monthly', 'month'],
+    ['silver', 'year', '$49.99', 'Annual', 'year'],
+    ['gold', 'month', '$9.99', 'Monthly', 'month'],
+    ['gold', 'year', '$99.99', 'Annual', 'year'],
+  ] as const)(
+    'ManageSubscription displays authoritative Google Play %s %s price (%s) and never legacy $11.99 or separate Stripe option',
+    async (tier, interval, expectedPrice, expectedIntervalLabel, expectedUnit) => {
+      mockTierOptions = [
+        { id: 'silver_month', tier: 'silver', period: 'month', price: '$4.99' },
+        { id: 'silver_year', tier: 'silver', period: 'year', price: '$49.99' },
+        { id: 'gold_month', tier: 'gold', period: 'month', price: '$9.99' },
+        { id: 'gold_year', tier: 'gold', period: 'year', price: '$99.99' },
+      ];
+      mockGetBillingStatus.mockResolvedValue({
+        plan: 'family_plan',
+        plan_label: tier === 'gold' ? 'Gold' : 'Silver',
+        status: 'active',
+        interval,
+        billing_provider: 'google_play',
+        billing_providers: ['stripe', 'google_play'],
+        is_billing_owner: true,
+        member_count: 2,
+        member_limit: tier === 'gold' ? 9 : 3,
+        paid_plan: { amount_cents: 1199, currency: 'usd', interval },
+        current_period_end: '2027-01-01T00:00:00.000Z',
+        silver_gold: {
+          available: true,
+          tier,
+          member_count: 2,
+          member_limit: tier === 'gold' ? 9 : 3,
+          over_capacity: false,
+          requires_review: false,
+          is_sponsor: true,
+          can_purchase: false,
+          offering_id: 'silver_gold_v1',
+          products: [],
+          financial_state: 'verified_paid',
+          billing_access: { stage: 'paid', full_access: true, new_sos: true },
+        },
+      });
+
+      await act(async () => {
+        tree = TestRenderer.create(<ManageSubscription />);
+      });
+
+      const rendered = JSON.stringify(tree!.toJSON());
+      expect(rendered).toContain(`${expectedIntervalLabel}`);
+      expect(rendered).toContain(`${expectedPrice}/${expectedUnit}`);
+      expect(rendered).not.toContain('11.99');
+      expect(rendered).not.toContain('Also manage your separate Stripe subscription');
+      mockTierOptions = [];
+    },
+  );
+
+  test('ManageSubscription omits price cleanly rather than showing $11.99 while Google Play catalog is empty', async () => {
+    mockTierOptions = [];
+    mockGetBillingStatus.mockResolvedValue({
+      plan: 'family_plan',
+      plan_label: 'Gold',
+      status: 'active',
+      interval: 'month',
+      billing_provider: 'google_play',
+      billing_providers: ['google_play'],
+      is_billing_owner: true,
+      member_count: 2,
+      member_limit: 9,
+      paid_plan: { amount_cents: 1199, currency: 'usd', interval: 'month' },
+      current_period_end: '2027-01-01T00:00:00.000Z',
+      silver_gold: {
+        available: true,
+        tier: 'gold',
+        member_count: 2,
+        member_limit: 9,
+        over_capacity: false,
+        requires_review: false,
+        is_sponsor: true,
+        can_purchase: false,
+        offering_id: 'silver_gold_v1',
+        products: [],
+        financial_state: 'verified_paid',
+        billing_access: { stage: 'paid', full_access: true, new_sos: true },
+      },
+    });
+
+    await act(async () => {
+      tree = TestRenderer.create(<ManageSubscription />);
+    });
+
+    const rendered = JSON.stringify(tree!.toJSON());
+    expect(rendered).toContain('Gold Plan');
+    expect(rendered).toContain('Monthly');
+    expect(rendered).not.toContain('11.99');
+    expect(rendered).not.toContain('Also manage your separate Stripe subscription');
   });
 });
 

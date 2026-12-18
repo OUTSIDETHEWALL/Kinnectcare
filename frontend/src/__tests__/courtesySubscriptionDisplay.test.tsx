@@ -19,6 +19,16 @@ jest.mock('../api', () => ({
   },
 }));
 jest.mock('../useGoogleBilling', () => ({ useGoogleBilling: () => mockGoogle }));
+jest.mock('../useTierBilling', () => ({
+  useTierBilling: () => ({
+    options: [],
+    loadingPrices: false,
+    busy: false,
+    error: null,
+    purchase: jest.fn(),
+    restore: jest.fn(),
+  }),
+}));
 jest.mock('react-native', () => ({
   Platform: { OS: 'android' },
   NativeModules: { RNPurchases: { setupPurchases: jest.fn() } },
