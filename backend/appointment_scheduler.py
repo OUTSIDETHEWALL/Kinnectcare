@@ -520,19 +520,18 @@ class AppointmentScheduler:
                 recipients.append((member_uid, "member_reminder"))
 
             if appt.get("notify_caregivers", True):
-                caregivers = [
-                    u async for u in self.db.users.find(
-                        {"family_group_id": appt["family_group_id"]},
+                fg = await self.db.family_groups.find_one(
+                    {"id": appt["family_group_id"]},
+                    {"_id": 0, "owner_user_id": 1},
+                )
+                owner_uid = fg.get("owner_user_id") if fg else None
+                if owner_uid and owner_uid != member_uid:
+                    owner_doc = await self.db.users.find_one(
+                        {"id": owner_uid, "family_group_id": appt["family_group_id"]},
                         {"_id": 0, "id": 1, "push_notifications_enabled": 1},
                     )
-                ]
-                for cg in caregivers:
-                    cg_id = cg.get("id")
-                    if not cg_id or cg_id == member_uid:
-                        continue
-                    if cg.get("push_notifications_enabled") is False:
-                        continue
-                    recipients.append((cg_id, "caregiver_reminder"))
+                    if owner_doc and owner_doc.get("push_notifications_enabled") is not False:
+                        recipients.append((owner_uid, "caregiver_reminder"))
 
             for uid, kind in recipients:
                 key = delivery_key(
@@ -621,12 +620,19 @@ class AppointmentScheduler:
             if not member:
                 continue
             member_uid = member.get("user_id")
-            caregivers = [
-                u async for u in self.db.users.find(
-                    {"family_group_id": appt["family_group_id"]},
+            fg = await self.db.family_groups.find_one(
+                {"id": appt["family_group_id"]},
+                {"_id": 0, "owner_user_id": 1},
+            )
+            owner_uid = fg.get("owner_user_id") if fg else None
+            caregivers = []
+            if owner_uid and owner_uid != member_uid:
+                owner_doc = await self.db.users.find_one(
+                    {"id": owner_uid, "family_group_id": appt["family_group_id"]},
                     {"_id": 0, "id": 1, "push_notifications_enabled": 1},
                 )
-            ]
+                if owner_doc:
+                    caregivers = [owner_doc]
             for cg in caregivers:
                 cg_id = cg.get("id")
                 if not cg_id or cg_id == member_uid:

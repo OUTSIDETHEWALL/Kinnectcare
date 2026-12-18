@@ -426,10 +426,12 @@ async def test_scheduler_enqueues_deduplicates_escalates_and_respects_ack(fake_d
 
     worker = sched.AppointmentScheduler(fake_db, send=fake_send)
 
-    # Tick 1 at T-60m: fires member + caregiver reminders once
+    # Tick 1 at T-60m: fires member + authorized caregiver owner reminders once (never unauthorized sibling)
     r1 = await worker.tick(now=now)
-    assert r1["enqueued_reminders"] == 3  # senior + owner + sibling
-    assert r1["sent"] == 3
+    assert r1["enqueued_reminders"] == 2  # senior + owner only
+    assert r1["sent"] == 2
+    sent_tokens = {m["to"] for batch in sent_batches for m in batch}
+    assert "ExponentPushToken[sibling]" not in sent_tokens
 
     # Verify zero sensitive details leaked in any push payload
     for batch in sent_batches:
@@ -445,10 +447,10 @@ async def test_scheduler_enqueues_deduplicates_escalates_and_respects_ack(fake_d
     r2 = await worker.tick(now=now + timedelta(minutes=5))
     assert r2["sent"] == 0
 
-    # Tick 3 at T-45m (escalation due, still unacked): fires escalation once to caregivers only
+    # Tick 3 at T-45m (escalation due, still unacked): fires escalation once to authorized owner only
     r3 = await worker.tick(now=now + timedelta(minutes=16))
-    assert r3["enqueued_escalations"] == 2  # owner + sibling (not senior)
-    assert r3["sent"] == 2
+    assert r3["enqueued_escalations"] == 1  # owner only (not senior or unauthorized sibling)
+    assert r3["sent"] == 1
 
     # Tick 4 at T-40m: escalation never fires a second time
     r4 = await worker.tick(now=now + timedelta(minutes=20))
