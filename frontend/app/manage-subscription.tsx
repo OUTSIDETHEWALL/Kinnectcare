@@ -9,6 +9,7 @@ import Icon from '@expo/vector-icons/Ionicons';
 import { Colors } from '../src/theme';
 import { api } from '../src/api';
 import { useGoogleBilling } from '../src/useGoogleBilling';
+import { useTierBilling } from '../src/useTierBilling';
 import { usesGoogleCheckout } from '../src/googlePurchases';
 import { courtesyAccessDisplay, unpaidPlanDisplay } from '../src/tierBilling';
 
@@ -23,6 +24,7 @@ export default function ManageSubscription() {
   // surface an explicit error state with Retry instead.
   const [fetchError, setFetchError] = useState<string | null>(null);
   const google = useGoogleBilling(() => { void load(); });
+  const tierBilling = useTierBilling(status?.silver_gold);
 
   const load = useCallback(async () => {
     setFetchError(null);
@@ -60,8 +62,19 @@ export default function ManageSubscription() {
   const courtesyEndLabel = courtesy?.courtesyUntil
     ? new Date(courtesy.courtesyUntil).toLocaleString()
     : null;
-  const intervalLabel = status?.interval === 'year' ? 'Annual' : (status?.interval === 'month' ? 'Monthly' : '');
+  const activeInterval = status?.interval === 'year' ? 'year' : (status?.interval === 'month' ? 'month' : null);
+  const intervalLabel = activeInterval === 'year' ? 'Annual' : (activeInterval === 'month' ? 'Monthly' : '');
   const priceLabel = (() => {
+    if (googleOwned) {
+      if (tiers?.available && (tiers.tier === 'silver' || tiers.tier === 'gold') && activeInterval) {
+        const tierOption = tierBilling.options.find(
+          option => option.tier === tiers.tier && option.period === activeInterval,
+        );
+        if (tierOption?.price) return tierOption.price;
+      }
+      const legacyGooglePrice = activeInterval ? google.plans[activeInterval]?.product?.priceString : null;
+      return legacyGooglePrice || null;
+    }
     const cents = status?.paid_plan?.amount_cents;
     if (!cents) return null;
     return `$${(cents / 100).toFixed(2)}`;
@@ -411,10 +424,10 @@ export default function ManageSubscription() {
           </TouchableOpacity>
         )}
         {familyBeneficiary && <Text style={styles.fineprint}>Your family subscription is provided by another family member. Only the purchaser can manage billing.</Text>}
-        {status?.billing_providers?.length > 1 && <TouchableOpacity
+        {!googleOwned && status?.billing_providers?.length > 1 && <TouchableOpacity
           style={styles.portalBtn}
-          onPress={googleOwned ? onOpenStripePortal : () => Linking.openURL('https://play.google.com/store/account/subscriptions')}>
-          <Text style={styles.portalBtnTitle}>Also manage your separate {googleOwned ? 'Stripe' : 'Google Play'} subscription</Text>
+          onPress={() => Linking.openURL('https://play.google.com/store/account/subscriptions')}>
+          <Text style={styles.portalBtnTitle}>Also manage your separate Google Play subscription</Text>
         </TouchableOpacity>}
         <Text style={styles.fineprint}>
           {googleOwned ? 'Google Play handles this subscription. Manage or cancel it in Google Play; access continues for the eligible paid period.' : <>Billing is handled securely by Stripe. Cancelling here disables

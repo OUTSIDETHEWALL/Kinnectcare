@@ -602,3 +602,98 @@ class TestMongoBilling:
         assert payload["billing_providers"] == ["stripe", "google_play"]
         assert payload["paid_plan"] is None  # no invented localized Google price
         assert (await db.users.find_one({"id": "buyer"}))["subscription"] == stripe
+
+    @pytest.mark.asyncio
+    async def test_google_tier_status_clears_paid_plan_and_hides_canceled_stripe(self, db, config, monkeypatch):
+        grant, _ = google.projection(config, "opaque-id", *snapshot())
+        stripe = {"plan": "free", "status": "canceled", "stripe_subscription_id": "old_stripe"}
+        await db.users.update_one({"id": "buyer"}, {"$set": {
+            "subscription": stripe, "google_subscription": grant,
+        }})
+        user = await db.users.find_one({"id": "buyer"})
+        tier_payload = {
+            "available": True,
+            "tier": "gold",
+            "member_limit": 9,
+            "member_count": 2,
+            "over_capacity": False,
+            "requires_review": False,
+            "financial_state": "verified_paid",
+            "is_sponsor": True,
+            "can_purchase": False,
+            "can_replace": True,
+            "current_period_end": "2027-01-01T00:00:00+00:00",
+            "paid_through": "2027-01-01T00:00:00+00:00",
+            "cancel_at_period_end": False,
+            "interval": "month",
+            "owns_subscription": True,
+            "billing_access": {"stage": "paid", "full_access": True},
+        }
+        import tier_billing_runtime as tiers
+        monkeypatch.setattr(tiers, "status", AsyncMock(return_value=tier_payload))
+        payload = await billing.build_status_payload(user, db)
+        assert payload["plan"] == "family_plan"
+        assert payload["plan_label"] == "Gold"
+        assert payload["interval"] == "month"
+        assert payload["billing_provider"] == "google_play"
+        assert payload["billing_providers"] == ["google_play"]
+        assert payload["paid_plan"] is None
+        assert (await db.users.find_one({"id": "buyer"}))["subscription"] == stripe
+
+
+@pytest.mark.asyncio
+async def test_build_status_payload_google_tier_clears_paid_plan_and_hides_canceled_stripe(monkeypatch):
+    """Always-running unit check: Google Play Silver/Gold tier overlay clears legacy paid_plan ($11.99)
+    and omits canceled historical Stripe from billing_providers without mutating stored Stripe data."""
+    class _FakeMembers:
+        async def count_documents(self, _query):
+            return 2
+
+    class _FakeUsers:
+        async def find_one(self, _query, *_args, **_kwargs):
+            return None
+
+    class _FakeDB:
+        members = _FakeMembers()
+        users = _FakeUsers()
+
+    stripe_history = {"plan": "free", "status": "canceled", "stripe_subscription_id": "sub_canceled_test"}
+    user_doc = {
+        "id": "buyer-unit",
+        "family_group_id": "fam-unit",
+        "subscription": dict(stripe_history),
+    }
+    tier_payload = {
+        "available": True,
+        "tier": "gold",
+        "member_limit": 9,
+        "member_count": 2,
+        "over_capacity": False,
+        "requires_review": False,
+        "financial_state": "verified_paid",
+        "is_sponsor": True,
+        "can_purchase": False,
+        "can_replace": True,
+        "current_period_end": "2027-01-01T00:00:00+00:00",
+        "paid_through": "2027-01-01T00:00:00+00:00",
+        "cancel_at_period_end": False,
+        "interval": "month",
+        "owns_subscription": True,
+        "billing_access": {"stage": "paid", "full_access": True},
+    }
+    import tier_billing_runtime as tiers
+    monkeypatch.setattr(billing, "group_is_paid", AsyncMock(return_value=False))
+    monkeypatch.setattr(billing, "refresh_for_access", AsyncMock(return_value=user_doc))
+    monkeypatch.setattr(google, "owns_purchase", lambda _u: True)
+    monkeypatch.setattr(google.environments, "management_subscription", lambda _u: {"status": "expired"})
+    monkeypatch.setattr(tiers, "status", AsyncMock(return_value=tier_payload))
+
+    payload = await billing.build_status_payload(user_doc, _FakeDB())
+
+    assert payload["plan"] == "family_plan"
+    assert payload["plan_label"] == "Gold"
+    assert payload["interval"] == "month"
+    assert payload["billing_provider"] == "google_play"
+    assert payload["billing_providers"] == ["google_play"]
+    assert payload["paid_plan"] is None
+    assert user_doc["subscription"] == stripe_history
