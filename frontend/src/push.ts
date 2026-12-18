@@ -429,6 +429,17 @@ export async function ensureNotificationChannel() {
       enableVibrate: true,
       showBadge: true,
     });
+    await Notifications.setNotificationChannelAsync('appointments', {
+      name: 'Appointment reminders',
+      description: 'Upcoming doctor and family appointment reminders',
+      importance: Notifications.AndroidImportance.HIGH,
+      vibrationPattern: [0, 350, 150, 350],
+      lightColor: '#1B5E35',
+      sound: 'default',
+      enableVibrate: true,
+      enableLights: true,
+      showBadge: true,
+    });
     await Notifications.setNotificationChannelAsync('sos', {
       name: 'SOS emergencies',
       description: 'Critical safety alerts — never silenced',

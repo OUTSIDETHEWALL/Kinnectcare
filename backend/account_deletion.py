@@ -215,6 +215,21 @@ async def delete_account_records(db, actor_id, expected_family_id):
         # roll back together on a later failure or transaction retry.
         for name, rows in {**medication, **work, **private, **care}.items():
             await _delete_rows(tx, name, rows, counts)
+        if gid:
+            import appointment_scheduler as appt_sched
+            await appt_sched.suppress_member_appointments(tx, gid, self_ids, reason="account_deleted")
+            await appt_sched.suppress_recipient_deliveries(tx, gid, actor_id, reason="account_deleted")
+            if self_ids:
+                counts["appointment_reminders"] = (
+                    await tx.appointment_reminders.delete_many(
+                        {"family_group_id": gid, "member_id": {"$in": self_ids}}
+                    )
+                ).deleted_count
+                counts["appointments"] = (
+                    await tx.appointments.delete_many(
+                        {"family_group_id": gid, "member_id": {"$in": self_ids}}
+                    )
+                ).deleted_count
         invites = {"$or": [
             {"invited_by_user_id": actor_id}, {"accepted_by_user_id": actor_id},
             *([{"invitee_email": email}] if email else []),

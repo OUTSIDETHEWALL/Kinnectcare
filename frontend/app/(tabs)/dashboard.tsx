@@ -11,7 +11,8 @@ import * as Location from 'expo-location';
 import { foregroundLocationForAutomaticCaller } from '../../src/permissionCoordinator';
 import * as Notifications from 'expo-notifications';
 import { Colors, StatusColor } from '../../src/theme';
-import { api, Member, MemberSummary, MissedMedicationDetail, DashboardSummary, getBillingStatus, BillingStatus, FamilyInvite, listFamilyInvites, revokeFamilyInvite, Alert as ApiAlert } from '../../src/api';
+import { api, Member, MemberSummary, MissedMedicationDetail, DashboardSummary, getBillingStatus, BillingStatus, FamilyInvite, listFamilyInvites, revokeFamilyInvite, Alert as ApiAlert, UpcomingAppointmentSummary, getUpcomingAppointmentsSummary } from '../../src/api';
+import { format12HourTime, formatReadableDate } from '../../src/AppointmentForm';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   requestRefresh as requestMemberRefresh,
@@ -161,6 +162,7 @@ export default function Dashboard() {
     responded_at?: string;
   };
   const [welfareChecks, setWelfareChecks] = useState<Record<string, WelfareCheckState>>({});
+  const [upcomingAppointments, setUpcomingAppointments] = useState<Record<string, UpcomingAppointmentSummary>>({});
   const [sendingWelfareCheck, setSendingWelfareCheck] = useState<Record<string, boolean>>({});
   const refreshWelfareChecks = useCallback(async () => {
     const targets = members.filter((m) => m.user_id && m.user_id !== user?.id);
@@ -297,6 +299,12 @@ export default function Dashboard() {
         void getBillingStatus(operationOrigin('dashboard', null)).then(value => {
           if (isCurrentLoad()) setBilling(value);
         }).catch(() => {});
+        // Non-blocking 48-hour upcoming appointment indicator (server-authorized).
+        if (typeof getUpcomingAppointmentsSummary === 'function') {
+          void getUpcomingAppointmentsSummary().then(value => {
+            if (isCurrentLoad() && value?.by_member) setUpcomingAppointments(value.by_member);
+          }).catch(() => {});
+        }
         // Safety data still starts immediately, but neither request may hide
         // the entire Family screen behind its latency/retries. Unknown is not
         // a zero/healthy result. Each callback belongs to this account AND
@@ -898,6 +906,15 @@ export default function Dashboard() {
             onWelfareCheck={m.user_id && m.user_id !== user?.id ? () => sendWelfareCheck(m) : undefined}
             welfareCheck={welfareChecks[m.id]}
             welfareCheckSending={!!sendingWelfareCheck[m.id]}
+            nextAppointment={upcomingAppointments[m.id]}
+            onOpenAppointments={upcomingAppointments[m.id] ? () => router.push({
+              pathname: '/appointments/[memberId]',
+              params: {
+                memberId: m.id,
+                memberName: m.name,
+                highlightAppointmentId: upcomingAppointments[m.id].id,
+              },
+            } as any) : undefined}
           />
         ))}
 
@@ -910,6 +927,15 @@ export default function Dashboard() {
             onWelfareCheck={m.user_id && m.user_id !== user?.id ? () => sendWelfareCheck(m) : undefined}
             welfareCheck={welfareChecks[m.id]}
             welfareCheckSending={!!sendingWelfareCheck[m.id]}
+            nextAppointment={upcomingAppointments[m.id]}
+            onOpenAppointments={upcomingAppointments[m.id] ? () => router.push({
+              pathname: '/appointments/[memberId]',
+              params: {
+                memberId: m.id,
+                memberName: m.name,
+                highlightAppointmentId: upcomingAppointments[m.id].id,
+              },
+            } as any) : undefined}
           />
         ))}
 
@@ -1275,12 +1301,14 @@ function PendingInviteCard({
 }
 
 
-function MemberCard({ member, sum, isSenior, issues, onPress, onCheckIn, onWelfareCheck, welfareCheck, welfareCheckSending }: {
+function MemberCard({ member, sum, isSenior, issues, onPress, onCheckIn, onWelfareCheck, welfareCheck, welfareCheckSending, nextAppointment, onOpenAppointments }: {
   member: Member; sum?: MemberSummary; isSenior?: boolean;
   issues: NeedsAttentionIssue[];
   onPress: () => void; onCheckIn?: () => void; onWelfareCheck?: () => void;
   welfareCheck?: { status: string; responded_at?: string; created_at?: string };
   welfareCheckSending?: boolean;
+  nextAppointment?: UpcomingAppointmentSummary;
+  onOpenAppointments?: () => void;
 }) {
   const initials = member.name.split(' ').map(s => s[0]).slice(0, 2).join('').toUpperCase();
   // Build #58 — Location Sharing overrides the health dot.  When a
@@ -1460,6 +1488,30 @@ function MemberCard({ member, sum, isSenior, issues, onPress, onCheckIn, onWelfa
               )}
             </View>
           )}
+          {nextAppointment && onOpenAppointments ? (
+            <TouchableOpacity
+              testID={`member-next-appt-${member.id}`}
+              onPress={onOpenAppointments}
+              activeOpacity={0.8}
+              style={{
+                marginTop: 8,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                backgroundColor: Colors.tertiary,
+                borderRadius: 10,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                alignSelf: 'flex-start',
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={`Upcoming appointment ${nextAppointment.title}`}
+            >
+              <Text style={{ fontSize: 12.5, fontWeight: '800', color: Colors.primary }} numberOfLines={1}>
+                📅 {formatReadableDate(nextAppointment.local_date)} · {format12HourTime(nextAppointment.local_time)} · {nextAppointment.title}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       </TouchableOpacity>
 

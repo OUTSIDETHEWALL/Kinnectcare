@@ -893,6 +893,9 @@ def build_router(
             await sh.move_verified_self_records(
                 tx, fresh["id"], gid, new_group["id"], self_ids, DATA_COLLECTIONS,
             )
+            import appointment_scheduler as appt_sched
+            await appt_sched.suppress_member_appointments(tx, gid, self_ids, reason="member_left_family")
+            await appt_sched.suppress_recipient_deliveries(tx, gid, fresh["id"], reason="member_left_family")
             # Leave starts a new location-consent lifetime just like a join.
             await tx.members.update_many(
                 {"user_id": fresh["id"], "family_group_id": new_group["id"]},
@@ -947,6 +950,9 @@ def build_router(
             await sh.move_verified_self_records(
                 tx, data.user_id, group["id"], solo["id"], self_ids, DATA_COLLECTIONS,
             )
+            import appointment_scheduler as appt_sched
+            await appt_sched.suppress_member_appointments(tx, group["id"], self_ids, reason="member_removed")
+            await appt_sched.suppress_recipient_deliveries(tx, group["id"], data.user_id, reason="member_removed")
             await tx.members.update_many(
                 {"user_id": data.user_id, "family_group_id": solo["id"]},
                 {"$set": {"location_sharing_enabled": False, "latitude": None, "longitude": None,
