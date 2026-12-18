@@ -7,37 +7,31 @@ import { Colors } from './theme';
 import { parseHHMM, to12Hour, to24Hour, formatTime12 } from './timeFormat';
 
 let DateTimePicker: any = null;
-let DateTimePickerAndroid: any = null;
-if (Platform.OS !== 'web') {
+if (Platform.OS === 'ios') {
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const mod = require('@react-native-community/datetimepicker');
     DateTimePicker = mod.default || mod;
-    DateTimePickerAndroid = mod.DateTimePickerAndroid;
   } catch (_e) {
     DateTimePicker = null;
   }
 }
 
 /**
- * 12-hour time picker.
+ * 12-hour time picker (shared across Medications, Daily Check-Ins, Daily
+ * Routines, Appointments, and Quiet Hours).
  *
- *   • iOS         — taps a styled field-button → modal with the native
- *                   spinner-wheel + Cancel/Done.
- *   • Android     — taps the field-button → native system clock dialog
- *                   via DateTimePickerAndroid.open. If the module isn't
- *                   available (Expo Go on some SDKs), falls back to the
- *                   "wide modal" wheel-style picker below.
- *   • Web / any   — taps the field-button → modal with a custom three-
- *     native-fallback   column wheel-style picker (hour 1-12 / minute
- *                   00-59 / AM-PM). The custom picker is given the FULL
- *                   modal width so the layout cannot squish — unlike the
- *                   inline editor inside the narrow rowCard.
+ *   • iOS           — taps a styled field-button → modal with the native
+ *                     spinner-wheel + Cancel/Done.
+ *   • Android / Web — taps the field-button → full-width accessible modal
+ *                     with Hour (1–12), Minute (00–59), and high-contrast
+ *                     Kinnship-green AM / PM buttons + Cancel/Done.
+ *                     (The native Android TimePickerDialog clock cannot be
+ *                     styled via JS in an OTA and makes selected AM/PM hard
+ *                     to distinguish for senior users.)
  *
- * The component ALWAYS emits a canonical "HH:MM" 24-hour string via
- * onChange. The field button is the single rendered surface in the
- * parent layout, so even a 100px-wide rowCard can never cause text
- * wrapping ("8: / 00 / A / M").
+ * The component ALWAYS emits a canonical "HH:MM" 24-hour string via onChange
+ * only when the user taps Done (Cancel discards edits).
  */
 type Props = {
   value?: string | null; // "HH:MM" 24h, optional
@@ -68,7 +62,6 @@ function dateToHHMM(d: Date): string {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-
 export function TimePicker12({
   value,
   onChange,
@@ -83,89 +76,67 @@ export function TimePicker12({
     return { h, m: defaultMinute };
   }, [defaultHour, defaultMinute, defaultAmPm]);
 
+  const initialHHMM = useMemo(() => {
+    const parsed = parseHHMM(value || '');
+    if (parsed) return `${pad2(parsed.hour24)}:${pad2(parsed.minute)}`;
+    return `${pad2(fallback24.h)}:${pad2(fallback24.m)}`;
+  }, [value, fallback24]);
+
   const [modalOpen, setModalOpen] = useState(false);
   const [iosDraft, setIosDraft] = useState<Date>(() => hhmmToDate(value, fallback24));
+  const [customDraftHHMM, setCustomDraftHHMM] = useState<string>(initialHHMM);
 
   useEffect(() => {
     setIosDraft(hhmmToDate(value, fallback24));
-  }, [value, fallback24]);
+    setCustomDraftHHMM(initialHHMM);
+  }, [value, fallback24, initialHHMM]);
 
-  const displayLabel = value
-    ? formatTime12(value)
-    : formatTime12(`${pad2(fallback24.h)}:${pad2(fallback24.m)}`);
+  const displayLabel = formatTime12(initialHHMM);
 
-  // ============================================================
-  // Field button — single Text element, never wraps to multiple
-  // lines because it has numberOfLines={1} and the Text label is a
-  // pre-formatted "8:00 AM" string. Works identically on web, iOS,
-  // and Android.
-  // ============================================================
-  const FieldButton = (
-    <TouchableOpacity
-      testID={testIDPrefix}
-      onPress={() => openPicker()}
-      activeOpacity={0.85}
-      style={styles.fieldButton}
-    >
-      <Text
-        style={styles.fieldButtonText}
-        numberOfLines={1}
-        adjustsFontSizeToFit
-        minimumFontScale={0.7}
-      >
-        {displayLabel}
-      </Text>
-      <Text style={styles.fieldButtonHint}>▾</Text>
-    </TouchableOpacity>
-  );
-
-  // ============================================================
-  // Open the picker — platform-aware.
-  // ============================================================
   const openPicker = () => {
-    // Android: prefer the system clock dialog when the native module is
-    // available; otherwise fall back to the wide custom modal.
-    if (Platform.OS === 'android' && DateTimePickerAndroid) {
-      try {
-        DateTimePickerAndroid.open({
-          value: hhmmToDate(value, fallback24),
-          mode: 'time',
-          is24Hour: false,
-          display: 'clock',
-          onChange: (event: any, selected?: Date) => {
-            if (event?.type === 'set' && selected) {
-              onChange(dateToHHMM(selected));
-            }
-          },
-        });
-        return;
-      } catch (_e) { /* fall through to custom modal */ }
-    }
-    // iOS with native spinner — use the iOS spinner modal.
-    // Web / Android-fallback / iOS-without-module — use the custom wide modal.
     setIosDraft(hhmmToDate(value, fallback24));
+    setCustomDraftHHMM(initialHHMM);
     setModalOpen(true);
   };
 
-  const confirmModal = (newHHMM?: string) => {
-    if (newHHMM) {
-      onChange(newHHMM);
-    } else {
+  const useNativeIosSpinner = Platform.OS === 'ios' && !!DateTimePicker;
+
+  const confirmModal = () => {
+    if (useNativeIosSpinner) {
       onChange(dateToHHMM(iosDraft));
+    } else {
+      onChange(customDraftHHMM);
     }
     setModalOpen(false);
   };
-  const cancelModal = () => setModalOpen(false);
 
-  // ============================================================
-  // Modal content — uses the native spinner-wheel on iOS, or a
-  // custom three-column wheel picker on web / Android-fallback.
-  // ============================================================
-  const useNativeIosSpinner = Platform.OS === 'ios' && !!DateTimePicker;
+  const cancelModal = () => {
+    setIosDraft(hhmmToDate(value, fallback24));
+    setCustomDraftHHMM(initialHHMM);
+    setModalOpen(false);
+  };
 
   return (
     <View>
-      {FieldButton}
+      <TouchableOpacity
+        testID={testIDPrefix}
+        onPress={openPicker}
+        activeOpacity={0.85}
+        style={styles.fieldButton}
+        accessibilityRole="button"
+        accessibilityLabel={`Selected time ${displayLabel}. Tap to change time.`}
+      >
+        <Text
+          style={styles.fieldButtonText}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.7}
+        >
+          {displayLabel}
+        </Text>
+        <Text style={styles.fieldButtonHint}>▾</Text>
+      </TouchableOpacity>
+
       <Modal
         transparent
         visible={modalOpen}
@@ -178,15 +149,19 @@ export function TimePicker12({
               <TouchableOpacity
                 testID={`${testIDPrefix}-cancel`}
                 onPress={cancelModal}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel time selection"
               >
                 <Text style={styles.toolbarBtn}>Cancel</Text>
               </TouchableOpacity>
               <Text style={styles.title}>Choose time</Text>
               <TouchableOpacity
                 testID={`${testIDPrefix}-done`}
-                onPress={() => confirmModal()}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                onPress={confirmModal}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                accessibilityRole="button"
+                accessibilityLabel="Confirm selected time"
               >
                 <Text style={[styles.toolbarBtn, styles.toolbarBtnDone]}>Done</Text>
               </TouchableOpacity>
@@ -208,8 +183,8 @@ export function TimePicker12({
             ) : (
               <WheelPickerCustom
                 testIDPrefix={testIDPrefix}
-                value={value}
-                onChange={(hhmm) => confirmModal(hhmm)}
+                value={customDraftHHMM}
+                onDraftChange={setCustomDraftHHMM}
                 defaultHour={defaultHour}
                 defaultMinute={defaultMinute}
                 defaultAmPm={defaultAmPm}
@@ -222,16 +197,9 @@ export function TimePicker12({
   );
 }
 
-
-// ============================================================
-// Custom three-column wheel picker used as the cross-platform
-// fallback (web + Android-without-native-module + iOS-without-
-// native-module). Renders with the FULL modal width so the layout
-// can never squish.
-// ============================================================
 type WheelProps = {
   value?: string | null;
-  onChange: (hhmm: string) => void;
+  onDraftChange: (hhmm: string) => void;
   testIDPrefix?: string;
   defaultHour?: number;
   defaultMinute?: number;
@@ -239,7 +207,7 @@ type WheelProps = {
 };
 
 function WheelPickerCustom({
-  value, onChange, testIDPrefix = 'time-picker',
+  value, onDraftChange, testIDPrefix = 'time-picker',
   defaultHour = 8, defaultMinute = 0, defaultAmPm = 'AM',
 }: WheelProps) {
   const initial = (() => {
@@ -254,46 +222,39 @@ function WheelPickerCustom({
   const [hour12, setHour12] = useState<number>(initial.hour12);
   const [minute, setMinute] = useState<number>(initial.minute);
   const [ampm, setAmpm] = useState<'AM' | 'PM'>(initial.ampm);
-  // Free-text editing mode for typing on Android/web hardware keyboards.
   const [hourStr, setHourStr] = useState<string>(`${initial.hour12}`);
   const [minStr, setMinStr] = useState<string>(pad2(initial.minute));
 
-  useEffect(() => {
-    const parsed = parseHHMM(value || '');
-    if (!parsed) return;
-    const { hour12: h12, ampm: ap } = to12Hour(parsed.hour24);
-    setHour12(h12); setMinute(parsed.minute); setAmpm(ap);
-    setHourStr(`${h12}`); setMinStr(pad2(parsed.minute));
-  }, [value]);
-
-  const commit = (h12: number, m: number, ap: 'AM' | 'PM') => {
-    onChange(to24Hour(h12, m, ap));
+  const updateDraft = (nextHour: number, nextMinute: number, nextAmPm: 'AM' | 'PM') => {
+    onDraftChange(to24Hour(nextHour, nextMinute, nextAmPm));
   };
 
   const handlePresetHour = (h: number) => {
-    setHour12(h); setHourStr(`${h}`);
-    // Don't auto-commit on every press — wait for "Done" so the user
-    // can keep adjusting other axes.
+    setHour12(h);
+    setHourStr(`${h}`);
+    updateDraft(h, minute, ampm);
   };
+
   const handlePresetMinute = (m: number) => {
-    setMinute(m); setMinStr(pad2(m));
+    setMinute(m);
+    setMinStr(pad2(m));
+    updateDraft(hour12, m, ampm);
   };
-  const handleAmPm = (ap: 'AM' | 'PM') => { setAmpm(ap); };
 
-  // Allow Done at the parent level to grab the latest. Expose a hidden
-  // child-controlled "save now" callback via the Modal's Done button —
-  // we pre-call onChange here whenever any value changes so the parent
-  // already has the latest. This is fine because the parent only
-  // surfaces this on save.
-
-  useEffect(() => {
-    // Push the latest value to parent so the parent's "Done" tap captures it.
-    onChange(to24Hour(hour12, minute, ampm));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hour12, minute, ampm]);
+  const handleAmPm = (ap: 'AM' | 'PM') => {
+    setAmpm(ap);
+    updateDraft(hour12, minute, ap);
+  };
 
   return (
     <View style={styles.wheelWrap} testID={`${testIDPrefix}-wheel-fallback`}>
+      <View style={styles.previewBanner}>
+        <Text style={styles.previewBannerLabel}>Selected time</Text>
+        <Text testID={`${testIDPrefix}-preview`} style={styles.previewBannerValue}>
+          {hour12}:{pad2(minute)} {ampm}
+        </Text>
+      </View>
+
       <View style={styles.wheelHeader}>
         <Text style={styles.wheelHeaderCol}>Hour</Text>
         <Text style={styles.wheelHeaderCol}>Minute</Text>
@@ -310,7 +271,10 @@ function WheelPickerCustom({
               const cleaned = t.replace(/[^\d]/g, '').slice(0, 2);
               setHourStr(cleaned);
               const n = parseInt(cleaned, 10);
-              if (Number.isFinite(n) && n >= 1 && n <= 12) setHour12(n);
+              if (Number.isFinite(n) && n >= 1 && n <= 12) {
+                setHour12(n);
+                updateDraft(n, minute, ampm);
+              }
             }}
             keyboardType="number-pad"
             maxLength={2}
@@ -318,6 +282,7 @@ function WheelPickerCustom({
             placeholderTextColor={Colors.textTertiary}
             style={styles.wheelInput}
             textAlign="center"
+            accessibilityLabel="Hour"
           />
           <ScrollView style={styles.wheelList} showsVerticalScrollIndicator={false}>
             {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => {
@@ -327,8 +292,11 @@ function WheelPickerCustom({
                   key={h}
                   testID={`${testIDPrefix}-hour-${h}`}
                   onPress={() => handlePresetHour(h)}
-                  activeOpacity={0.7}
+                  activeOpacity={0.75}
                   style={[styles.wheelItem, active && styles.wheelItemActive]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Hour ${h}`}
+                  accessibilityState={{ selected: active }}
                 >
                   <Text style={[styles.wheelItemText, active && styles.wheelItemTextActive]}>{h}</Text>
                 </TouchableOpacity>
@@ -346,7 +314,10 @@ function WheelPickerCustom({
               const cleaned = t.replace(/[^\d]/g, '').slice(0, 2);
               setMinStr(cleaned);
               const n = parseInt(cleaned, 10);
-              if (Number.isFinite(n) && n >= 0 && n <= 59) setMinute(n);
+              if (Number.isFinite(n) && n >= 0 && n <= 59) {
+                setMinute(n);
+                updateDraft(hour12, n, ampm);
+              }
             }}
             keyboardType="number-pad"
             maxLength={2}
@@ -354,6 +325,7 @@ function WheelPickerCustom({
             placeholderTextColor={Colors.textTertiary}
             style={styles.wheelInput}
             textAlign="center"
+            accessibilityLabel="Minute"
           />
           <ScrollView style={styles.wheelList} showsVerticalScrollIndicator={false}>
             {[0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map((m) => {
@@ -363,8 +335,11 @@ function WheelPickerCustom({
                   key={m}
                   testID={`${testIDPrefix}-minute-${m}`}
                   onPress={() => handlePresetMinute(m)}
-                  activeOpacity={0.7}
+                  activeOpacity={0.75}
                   style={[styles.wheelItem, active && styles.wheelItemActive]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Minute ${pad2(m)}`}
+                  accessibilityState={{ selected: active }}
                 >
                   <Text style={[styles.wheelItemText, active && styles.wheelItemTextActive]}>{pad2(m)}</Text>
                 </TouchableOpacity>
@@ -373,38 +348,41 @@ function WheelPickerCustom({
           </ScrollView>
         </View>
 
-        {/* AM / PM COLUMN */}
-        <View style={styles.wheelCol}>
+        {/* AM / PM COLUMN — High-contrast primary green selected state */}
+        <View style={styles.ampmCol} accessibilityRole="radiogroup" accessibilityLabel="AM or PM">
           <TouchableOpacity
             testID={`${testIDPrefix}-am`}
             onPress={() => handleAmPm('AM')}
             activeOpacity={0.85}
             style={[styles.ampmLargeBtn, ampm === 'AM' && styles.ampmLargeBtnActive]}
+            accessibilityRole="radio"
+            accessibilityLabel="AM"
+            accessibilityState={{ selected: ampm === 'AM', checked: ampm === 'AM' }}
           >
-            <Text style={[styles.ampmLargeText, ampm === 'AM' && styles.ampmLargeTextActive]}>AM</Text>
+            <Text style={[styles.ampmLargeText, ampm === 'AM' && styles.ampmLargeTextActive]}>
+              AM
+            </Text>
           </TouchableOpacity>
           <TouchableOpacity
             testID={`${testIDPrefix}-pm`}
             onPress={() => handleAmPm('PM')}
             activeOpacity={0.85}
             style={[styles.ampmLargeBtn, ampm === 'PM' && styles.ampmLargeBtnActive]}
+            accessibilityRole="radio"
+            accessibilityLabel="PM"
+            accessibilityState={{ selected: ampm === 'PM', checked: ampm === 'PM' }}
           >
-            <Text style={[styles.ampmLargeText, ampm === 'PM' && styles.ampmLargeTextActive]}>PM</Text>
+            <Text style={[styles.ampmLargeText, ampm === 'PM' && styles.ampmLargeTextActive]}>
+              PM
+            </Text>
           </TouchableOpacity>
         </View>
       </View>
-
-      <Text style={styles.wheelPreview}>
-        {to12Hour(((hour12 % 12) + (ampm === 'PM' ? 12 : 0))).hour12 ? '' : ''}
-        Preview: <Text style={styles.wheelPreviewStrong}>{hour12}:{pad2(minute)} {ampm}</Text>
-      </Text>
     </View>
   );
 }
 
-
 const styles = StyleSheet.create({
-  // ----- Field button (used as the single rendered surface) -----
   fieldButton: {
     alignSelf: 'stretch',
     flexDirection: 'row',
@@ -430,8 +408,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: Colors.textTertiary,
   },
-
-  // ----- Modal shell -----
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.45)',
@@ -456,13 +432,32 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: Colors.border,
   },
-  title: { fontSize: 16, fontWeight: '700', color: Colors.textPrimary },
-  toolbarBtn: { fontSize: 16, fontWeight: '600', color: Colors.textSecondary, minWidth: 60 },
+  title: { fontSize: 17, fontWeight: '800', color: Colors.textPrimary },
+  toolbarBtn: { fontSize: 16, fontWeight: '700', color: Colors.textSecondary, minWidth: 64 },
   toolbarBtnDone: { color: Colors.primary, fontWeight: '800', textAlign: 'right' },
   iosWheel: { alignSelf: 'stretch', backgroundColor: Colors.surface },
 
-  // ----- Custom 3-column wheel picker (modal fallback) -----
   wheelWrap: { padding: 16 },
+  previewBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: Colors.tertiary,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 14,
+  },
+  previewBannerLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.textSecondary,
+  },
+  previewBannerValue: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: Colors.primary,
+  },
   wheelHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -480,6 +475,7 @@ const styles = StyleSheet.create({
   },
   wheelRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   wheelCol: { flex: 1, alignItems: 'stretch' },
+  ampmCol: { flex: 1, alignItems: 'stretch', gap: 12 },
   wheelInput: {
     backgroundColor: Colors.background,
     borderWidth: 1,
@@ -491,43 +487,46 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 6,
     marginBottom: 8,
+    minHeight: 52,
   },
   wheelList: {
-    maxHeight: 168,
+    maxHeight: 176,
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: 12,
     backgroundColor: Colors.background,
   },
   wheelItem: {
+    minHeight: 44,
     paddingVertical: 10,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   wheelItemActive: { backgroundColor: Colors.primary },
-  wheelItemText: { fontSize: 16, fontWeight: '700', color: Colors.textPrimary },
-  wheelItemTextActive: { color: Colors.surface },
+  wheelItemText: { fontSize: 17, fontWeight: '700', color: Colors.textPrimary },
+  wheelItemTextActive: { color: Colors.surface, fontWeight: '800' },
   ampmLargeBtn: {
-    flex: 1,
-    paddingVertical: 14,
-    borderRadius: 12,
-    borderWidth: 1,
+    minHeight: 68,
+    paddingVertical: 16,
+    borderRadius: 14,
+    borderWidth: 2,
     borderColor: Colors.border,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: Colors.background,
-    marginBottom: 10,
   },
   ampmLargeBtnActive: {
     backgroundColor: Colors.primary,
     borderColor: Colors.primary,
   },
-  ampmLargeText: { fontSize: 18, fontWeight: '800', color: Colors.textSecondary },
-  ampmLargeTextActive: { color: Colors.surface },
-  wheelPreview: {
-    marginTop: 16,
-    textAlign: 'center',
-    fontSize: 13,
-    color: Colors.textSecondary,
+  ampmLargeText: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: Colors.textPrimary,
+    letterSpacing: 0.5,
   },
-  wheelPreviewStrong: { fontWeight: '800', color: Colors.textPrimary, fontSize: 18 },
+  ampmLargeTextActive: {
+    color: Colors.surface,
+    fontWeight: '900',
+  },
 });

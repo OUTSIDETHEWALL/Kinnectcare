@@ -477,6 +477,8 @@ function RootNav() {
     return () => { cancelled = true; };
   }, [user?.id, appLockChecked, needsAppLockUnlock, needsOnboarding, needsPermissions, needsDisclaimer]);
 
+  const handledCheckinTapsRef = useRef<Set<string>>(new Set());
+
   useNotificationListeners((data) => {
     // Deep-link by notification type. Uses router.replace (not push)
     // so the user can't accidentally hit "back" and land on a
@@ -646,12 +648,41 @@ function RootNav() {
       }
       return;
     }
-    if (t === 'are_you_ok_response' || t === 'checkin') {
+    if (t === 'checkin') {
+      // Refresh member store so Dashboard reflects latest check-in immediately,
+      // and open the dedicated caregiver check-in confirmation screen (deduped).
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const store = require('../src/store/memberStore');
+        store.fetchAll().catch(() => {});
+      } catch (_e) {}
+      const mid = typeof data?.member_id === 'string' ? data.member_id : '';
+      const cid = typeof data?.checkin_id === 'string' ? data.checkin_id : '';
+      if (mid) {
+        const dedupeKey = cid ? `checkin:${cid}` : `checkin:${mid}:${Math.floor(Date.now() / 5000)}`;
+        if (handledCheckinTapsRef.current.has(dedupeKey)) {
+          return;
+        }
+        handledCheckinTapsRef.current.add(dedupeKey);
+        if (handledCheckinTapsRef.current.size > 50) {
+          handledCheckinTapsRef.current.clear();
+          handledCheckinTapsRef.current.add(dedupeKey);
+        }
+        __logRoute(`/checkin-confirmation/${mid}`);
+        try {
+          router.replace({
+            pathname: '/checkin-confirmation/[memberId]',
+            params: { memberId: mid, ...(cid ? { checkinId: cid } : {}) },
+          } as any);
+        } catch (_e) {
+          router.replace('/(tabs)/dashboard');
+        }
+      }
+      return;
+    }
+    if (t === 'are_you_ok_response') {
       // Build XX — caregiver receives confirmation that the member is OK.
       // Just refresh the dashboard data; no navigation needed.
-      // The 30s foreground poll will pick this up on the next tick automatically,
-      // but we can trigger an immediate refresh here for instant UI update.
-      // Dynamic import to avoid circular deps.
       try {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const store = require('../src/store/memberStore');
@@ -1753,6 +1784,7 @@ function RootNav() {
       <Stack.Screen name="add-routine/[memberId]" options={{ presentation: 'modal' }} />
       <Stack.Screen name="edit-medication/[reminderId]" options={{ presentation: 'modal' }} />
       <Stack.Screen name="check-in" />
+      <Stack.Screen name="checkin-confirmation/[memberId]" />
       <Stack.Screen name="member/[id]" />
       <Stack.Screen name="privacy-policy" />
       <Stack.Screen name="terms-of-service" />
