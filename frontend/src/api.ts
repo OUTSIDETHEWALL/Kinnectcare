@@ -746,3 +746,137 @@ export async function resendFamilyInvite(id: string) {
   const r = await api.post(`/family-group/invites/${encodeURIComponent(id)}/resend`);
   return r.data;
 }
+
+// ============================================================
+// Appointment Reminders MVP
+// ============================================================
+
+export type AppointmentReminderItem = {
+  id: string;
+  appointment_id: string;
+  revision: number;
+  advance_minutes: number;
+  fire_at_utc: string | null;
+  status: 'pending' | 'sent' | 'acknowledged' | 'suppressed';
+  sent_at?: string | null;
+  acknowledged_at?: string | null;
+  acknowledged_by_user_id?: string | null;
+  is_escalation_target: boolean;
+  escalation_at_utc?: string | null;
+  escalated_at?: string | null;
+};
+
+export type Appointment = {
+  id: string;
+  family_group_id: string;
+  member_id: string;
+  created_by_user_id?: string | null;
+  title: string;
+  starts_at_utc: string;
+  timezone: string;
+  local_date: string; // YYYY-MM-DD
+  local_time: string; // HH:MM (24-hour)
+  provider_name?: string | null;
+  location_address?: string | null;
+  notes?: string | null;
+  advance_minutes: number[];
+  notify_caregivers: boolean;
+  escalate_if_unacked: boolean;
+  escalation_delay_minutes: number;
+  status: 'scheduled' | 'completed' | 'canceled';
+  revision: number;
+  completed_at?: string | null;
+  canceled_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  reminders: AppointmentReminderItem[];
+};
+
+export type UpcomingAppointmentSummary = {
+  id: string;
+  member_id: string;
+  title: string;
+  starts_at_utc: string;
+  local_date: string;
+  local_time: string;
+  timezone: string;
+  provider_name?: string | null;
+};
+
+export type AppointmentCreatePayload = {
+  title: string;
+  local_date: string;
+  local_time: string;
+  timezone?: string;
+  provider_name?: string | null;
+  location_address?: string | null;
+  notes?: string | null;
+  advance_minutes?: number[];
+  notify_caregivers?: boolean;
+  escalate_if_unacked?: boolean;
+  escalation_delay_minutes?: number;
+};
+
+export async function listMemberAppointments(memberId: string): Promise<{
+  upcoming: Appointment[];
+  history: Appointment[];
+  server_time: string;
+}> {
+  const r = await api.get(`/members/${encodeURIComponent(memberId)}/appointments`);
+  return r.data;
+}
+
+export async function getUpcomingAppointmentsSummary(): Promise<{
+  by_member: Record<string, UpcomingAppointmentSummary>;
+  server_time: string;
+}> {
+  const r = await api.get('/appointments/upcoming-summary');
+  return r.data;
+}
+
+export async function getAppointment(appointmentId: string): Promise<Appointment> {
+  const r = await api.get(`/appointments/${encodeURIComponent(appointmentId)}`);
+  return r.data;
+}
+
+export async function createAppointment(
+  memberId: string,
+  payload: AppointmentCreatePayload,
+): Promise<Appointment> {
+  const r = await api.post(`/members/${encodeURIComponent(memberId)}/appointments`, payload);
+  return r.data;
+}
+
+export async function updateAppointment(
+  appointmentId: string,
+  payload: Partial<AppointmentCreatePayload>,
+): Promise<Appointment> {
+  const r = await api.patch(`/appointments/${encodeURIComponent(appointmentId)}`, payload);
+  return r.data;
+}
+
+export async function acknowledgeAppointmentReminder(
+  appointmentId: string,
+  reminderId?: string,
+): Promise<Appointment> {
+  const r = await api.post(
+    `/appointments/${encodeURIComponent(appointmentId)}/acknowledge`,
+    reminderId ? { reminder_id: reminderId } : {},
+  );
+  return r.data;
+}
+
+export async function completeAppointment(appointmentId: string): Promise<Appointment> {
+  const r = await api.post(`/appointments/${encodeURIComponent(appointmentId)}/complete`);
+  return r.data;
+}
+
+export async function cancelAppointment(appointmentId: string): Promise<Appointment> {
+  const r = await api.post(`/appointments/${encodeURIComponent(appointmentId)}/cancel`);
+  return r.data;
+}
+
+export async function deleteAppointment(appointmentId: string): Promise<{ deleted: boolean; id: string }> {
+  const r = await api.delete(`/appointments/${encodeURIComponent(appointmentId)}`);
+  return r.data;
+}

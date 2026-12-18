@@ -71,6 +71,8 @@ import sms
 import med_scheduler
 import checkin_scheduler
 import refill_scheduler
+import appointment_scheduler
+import appointment_routes
 import geocoding
 
 # Module-level set of fire-and-forget background tasks (SOS fanout, etc.).
@@ -6146,6 +6148,7 @@ def _billing_required():
 
 
 api_router.include_router(google_billing_routes.router(db, get_current_user))
+api_router.include_router(appointment_routes.build_router(db, get_current_user))
 _google_billing_worker = None
 _billing_access_worker = None
 
@@ -7727,6 +7730,7 @@ _med_scheduler: Optional[med_scheduler.MedicationScheduler] = None
 _med_scheduler_ready = False
 _checkin_scheduler: Optional[checkin_scheduler.CheckinScheduler] = None
 _refill_scheduler: Optional[refill_scheduler.RefillScheduler] = None
+_appointment_scheduler: Optional[appointment_scheduler.AppointmentScheduler] = None
 
 
 @api_router.post("/medications/_tick")
@@ -8138,7 +8142,10 @@ async def _migrate_family_groups():
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    global _med_scheduler, _med_scheduler_ready, _RECOVERY_RECEIPT_WORKER, _checkin_scheduler, _refill_scheduler
+    global _med_scheduler, _med_scheduler_ready, _RECOVERY_RECEIPT_WORKER, _checkin_scheduler, _refill_scheduler, _appointment_scheduler
+    if _appointment_scheduler:
+        await _appointment_scheduler.stop()
+        _appointment_scheduler = None
     if _refill_scheduler:
         await _refill_scheduler.stop()
         _refill_scheduler = None
@@ -8191,6 +8198,27 @@ async def _start_refill_scheduler():
     except Exception as e:
         _refill_scheduler = None
         logger.warning(f"Medication refill scheduler failed to start: {e}")
+
+
+@app.on_event("startup")
+async def _start_appointment_scheduler():
+    """Start the isolated appointment reminder worker after ensuring its indexes."""
+    global _appointment_scheduler
+    _appointment_scheduler = None
+    try:
+        await appointment_scheduler.ensure_indexes(db)
+    except Exception as e:
+        logger.error(f"appointment_scheduler safety indexes unavailable; worker disabled: {e}")
+        return
+    try:
+        _appointment_scheduler = appointment_scheduler.AppointmentScheduler(
+            db, send=send_expo_push_with_tickets, quiet=_is_in_quiet_hours,
+        )
+        _appointment_scheduler.start()
+        logger.info("Appointment reminder scheduler started.")
+    except Exception as e:
+        _appointment_scheduler = None
+        logger.warning(f"Appointment reminder scheduler failed to start: {e}")
 
 
 @app.on_event("startup")

@@ -628,6 +628,24 @@ function RootNav() {
         router.replace('/(tabs)/dashboard');
       }
     }
+    if (t === 'appointment_reminder' || t === 'appointment_escalation') {
+      const mid = data?.member_id;
+      const aid = data?.appointment_id;
+      if (mid) {
+        __logRoute(`/appointments/${mid}`);
+        try {
+          router.replace({
+            pathname: '/appointments/[memberId]',
+            params: { memberId: mid, ...(aid ? { highlightAppointmentId: aid } : {}) },
+          } as any);
+        } catch (_e) {
+          router.replace('/(tabs)/dashboard');
+        }
+      } else {
+        router.replace('/(tabs)/dashboard');
+      }
+      return;
+    }
     if (t === 'are_you_ok_response' || t === 'checkin') {
       // Build XX — caregiver receives confirmation that the member is OK.
       // Just refresh the dashboard data; no navigation needed.

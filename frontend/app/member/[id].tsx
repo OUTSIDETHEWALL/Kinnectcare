@@ -27,7 +27,9 @@ import * as memberStore from '../../src/store/memberStore';
 import {
   sendCheckinRequest, listCheckinsForMember, listCheckinRequestsForMember,
   CheckIn as CheckInRecord, CheckinRequest,
+  Appointment, listMemberAppointments,
 } from '../../src/api';
+import { format12HourTime, formatReadableDate } from '../../src/AppointmentForm';
 import { getRefillStatus } from '../../src/refillUtils';
 import { MarkRefilledModal } from '../../src/MarkRefilledModal';
 
@@ -54,6 +56,8 @@ export default function MemberDetail() {
   const [checkinTimeline, setCheckinTimeline] = useState<Array<{ kind: 'checkin'; item: CheckInRecord } | { kind: 'request'; item: CheckinRequest }>>([]);
   const [sendingRequest, setSendingRequest] = useState(false);
   const [refillModalReminder, setRefillModalReminder] = useState<Reminder | null>(null);
+  const [upcomingAppointments, setUpcomingAppointments] = useState<Appointment[]>([]);
+  const [canViewAppointments, setCanViewAppointments] = useState(false);
   const loadVersion = useRef(0);
   const focused = useRef(false);
   const ownerKey = `${user?.id}:${id}`;
@@ -123,6 +127,22 @@ export default function MemberDetail() {
         if (current()) setCheckinTimeline(combined.slice(0, 4));
       } catch (_e) {
         // Non-fatal — history section stays empty.
+      }
+
+      // Load upcoming appointments (non-fatal; unauthorized viewers receive 403 and hide section).
+      try {
+        if (typeof listMemberAppointments === 'function') {
+          const apptData = await listMemberAppointments(id as string);
+          if (current()) {
+            setUpcomingAppointments(apptData.upcoming || []);
+            setCanViewAppointments(true);
+          }
+        }
+      } catch (_e) {
+        if (current()) {
+          setUpcomingAppointments([]);
+          setCanViewAppointments(false);
+        }
       }
 
       // v1.3.2 — pull-on-stale (60 s freshness threshold).  If this
@@ -681,6 +701,82 @@ export default function MemberDetail() {
             <ReminderRow key={r.id} reminder={r} canMark={isOwnMemberRecord} canManage={canManageReminders} onMark={markReminder} onDelete={deleteReminder} onEdit={(rid) => router.push(`/edit-medication/${rid}`)} />
           ))}
         </View>
+
+        {/* Appointments */}
+        {(canViewAppointments || isOwnMemberRecord || canManageReminders) && (
+          <View style={styles.section} testID="member-appointments-section">
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>📅 Appointments ({upcomingAppointments.length})</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <TouchableOpacity
+                  testID="member-appointments-view-all"
+                  onPress={() =>
+                    router.push({
+                      pathname: '/appointments/[memberId]',
+                      params: { memberId: String(id), memberName: member.name },
+                    } as any)
+                  }
+                  style={styles.addBtnSmall}
+                >
+                  <Text style={styles.addBtnSmallText}>View All</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  testID="member-appointments-add"
+                  onPress={() =>
+                    router.push({
+                      pathname: '/add-appointment/[memberId]',
+                      params: { memberId: String(id) },
+                    } as any)
+                  }
+                  style={styles.addBtnSmall}
+                >
+                  <Text style={styles.addBtnSmallText}>➕ Add</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+            {upcomingAppointments.length === 0 ? (
+              <Text style={styles.emptyText}>No upcoming appointments. Tap Add to schedule one.</Text>
+            ) : (
+              upcomingAppointments.slice(0, 2).map(appt => (
+                <TouchableOpacity
+                  key={appt.id}
+                  testID={`member-appt-row-${appt.id}`}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/appointments/[memberId]',
+                      params: {
+                        memberId: String(id),
+                        memberName: member.name,
+                        highlightAppointmentId: appt.id,
+                      },
+                    } as any)
+                  }
+                  activeOpacity={0.85}
+                  style={{
+                    backgroundColor: Colors.background,
+                    borderRadius: 12,
+                    padding: 12,
+                    marginBottom: 8,
+                    borderWidth: 1,
+                    borderColor: Colors.border,
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: Colors.primary }}>
+                    {formatReadableDate(appt.local_date)} · {format12HourTime(appt.local_time)}
+                  </Text>
+                  <Text style={{ fontSize: 15, fontWeight: '700', color: Colors.textPrimary, marginTop: 2 }}>
+                    {appt.title}
+                  </Text>
+                  {appt.provider_name ? (
+                    <Text style={{ fontSize: 13, color: Colors.textSecondary, marginTop: 2 }}>
+                      {appt.provider_name}
+                    </Text>
+                  ) : null}
+                </TouchableOpacity>
+              ))
+            )}
+          </View>
+        )}
 
       </ScrollView>
 
