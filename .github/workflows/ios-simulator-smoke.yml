@@ -1,0 +1,93 @@
+name: iOS Simulator Smoke Test (Temporary Phase 2A)
+
+on:
+  push:
+    branches:
+      - test/ios-simulator-smoke
+
+permissions:
+  contents: read
+
+jobs:
+  simulator-smoke:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Download existing compiled Kinnship.app
+        env:
+          ARTIFACT_URL: ${{ secrets.IOS_SIMULATOR_ARTIFACT_URL }}
+        run: |
+          if [ -z "$ARTIFACT_URL" ]; then
+            echo "ERROR: Artifact secret is not set."
+            exit 1
+          fi
+          mkdir -p /tmp/kinnship-sim
+          curl -fSL "$ARTIFACT_URL" -o /tmp/kinnship-sim/app.tar.gz
+          tar -xzf /tmp/kinnship-sim/app.tar.gz -C /tmp/kinnship-sim
+          APP_PATH=$(find /tmp/kinnship-sim -maxdepth 3 -name "*.app" -print -quit)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: Kinnship.app not found."
+            exit 1
+          fi
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
+
+      - name: Boot iPhone Simulator and test Kinnship
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/sim-screenshots
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)['devices']
+          for runtime, devs in sorted(data.items(), reverse=True):
+              if 'iOS' not in runtime:
+                  continue
+              for d in devs:
+                  if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
+                      print(d['udid'])
+                      sys.exit(0)
+          sys.exit(1)
+          ")
+
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 || true
+
+          xcrun simctl install "$UDID" "$APP_PATH"
+
+          LAUNCH_OUT=$(xcrun simctl launch "$UDID" app.kinnship.client)
+          echo "Launch result: $LAUNCH_OUT"
+          PID=$(echo "$LAUNCH_OUT" | awk '{print $2}')
+
+          sleep 2
+          xcrun simctl io "$UDID" screenshot /tmp/sim-screenshots/01-splash-2s.png
+          sleep 6
+          xcrun simctl io "$UDID" screenshot /tmp/sim-screenshots/02-initial-8s.png
+          sleep 7
+          xcrun simctl io "$UDID" screenshot /tmp/sim-screenshots/03-settled-15s.png
+
+          FAILED=0
+          if ps -p "$PID" > /dev/null 2>&1; then
+            echo "PROCESS_ALIVE=true"
+          else
+            echo "ERROR: PROCESS_ALIVE=false"
+            FAILED=1
+          fi
+
+          CRASHES=$(find "$HOME/Library/Logs/DiagnosticReports" -name "*Kinnship*" -mmin -10 2>/dev/null || true)
+          if [ -z "$CRASHES" ]; then
+            echo "CRASH_REPORTS=none"
+          else
+            echo "ERROR: CRASH_REPORTS_FOUND"
+            FAILED=1
+          fi
+
+          xcrun simctl shutdown "$UDID" || true
+          exit "$FAILED"
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-smoke-screenshots
+          path: /tmp/sim-screenshots/*.png
+          retention-days: 1
