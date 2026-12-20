@@ -47,9 +47,16 @@ module.exports = ({ config }) => ({
     newArchEnabled: true,
 
     ios: {
-      supportsTablet: true,
+      supportsTablet: false,
       bundleIdentifier: 'app.kinnship.client',
       buildNumber: '1',
+      runtimeVersion: '1.3.1-ios1',
+      associatedDomains: [
+        'applinks:kinnectcare-production.up.railway.app',
+      ],
+      entitlements: {
+        'com.apple.developer.usernotifications.time-sensitive': true,
+      },
       infoPlist: {
         NSLocationWhenInUseUsageDescription:
           'Share your location with family during check-ins and SOS.',
@@ -63,12 +70,17 @@ module.exports = ({ config }) => ({
           'Kinnship uses motion to detect when you start moving and update your family.',
         NSCameraUsageDescription: 'Add profile photos for family members.',
         NSContactsUsageDescription: 'Pick an emergency contact from your phone.',
+        NSFaceIDUsageDescription: 'Use Face ID to quickly unlock Kinnship.',
         ITSAppUsesNonExemptEncryption: false,
         // Transistor SDK iOS license — read from EAS Secrets / .env.
         TSLocationManagerLicense: TRANSISTOR_LICENSE_IOS,
         // Read by the native lock-screen welfare-check action. This is a
         // public API origin, not a credential.
         KinnshipBackendURL: BACKEND_URL,
+        BGTaskSchedulerPermittedIdentifiers: [
+          'com.transistorsoft.fetch',
+          'com.transistorsoft.customtask',
+        ],
         UIBackgroundModes: [
           'location',
           'fetch',
