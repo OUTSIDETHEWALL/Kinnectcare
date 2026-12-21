@@ -1265,29 +1265,6 @@ export default function MeScreen() {
           )}
         </View>
 
-        {/* My Appointments */}
-        {myMemberId ? (
-          <>
-            <SectionLabel>Appointments</SectionLabel>
-            <View style={styles.card}>
-              <TouchableOpacity
-                testID="me-my-appointments"
-                style={styles.planCtaSecondary}
-                onPress={() =>
-                  router.push({
-                    pathname: '/appointments/[memberId]',
-                    params: { memberId: myMemberId, memberName: user?.full_name || 'Me' },
-                  } as any)
-                }
-                activeOpacity={0.85}
-                accessibilityRole="button"
-              >
-                <Text style={styles.planCtaSecondaryText}>📅 My Appointments ›</Text>
-              </TouchableOpacity>
-            </View>
-          </>
-        ) : null}
-
         {/* Notifications */}
         <SectionLabel>Notifications</SectionLabel>
         <View style={styles.card}>
