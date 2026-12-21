@@ -1,28 +1,16 @@
 import { useEffect, useState } from 'react';
 import {
-  View, Text, StyleSheet, TouchableOpacity, Modal, Platform, TextInput, Alert, ActivityIndicator,
+  View, Text, StyleSheet, TouchableOpacity, Modal, Alert, ActivityIndicator,
 } from 'react-native';
 import { Colors } from './theme';
 import { Reminder, markMedicationRefilled } from './api';
+import CalendarPicker from './CalendarPicker';
 import {
   defaultNextRefillDate,
   formatIsoDateLocal,
   parseIsoDateLocal,
   formatRefillDateDisplay,
 } from './refillUtils';
-
-let DateTimePicker: any = null;
-let DateTimePickerAndroid: any = null;
-if (Platform.OS !== 'web') {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const mod = require('@react-native-community/datetimepicker');
-    DateTimePicker = mod.default || mod;
-    DateTimePickerAndroid = mod.DateTimePickerAndroid;
-  } catch (_e) {
-    DateTimePicker = null;
-  }
-}
 
 type Props = {
   reminder: Reminder | null;
@@ -33,12 +21,12 @@ type Props = {
 export function MarkRefilledModal({ reminder, onClose, onRefilled }: Props) {
   const [nextDate, setNextDate] = useState<string>(() => defaultNextRefillDate());
   const [saving, setSaving] = useState(false);
-  const [showIosPicker, setShowIosPicker] = useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(false);
 
   useEffect(() => {
     if (reminder) {
       setNextDate(defaultNextRefillDate());
-      setShowIosPicker(false);
+      setCalendarOpen(false);
       setSaving(false);
     }
   }, [reminder?.id]);
@@ -46,22 +34,7 @@ export function MarkRefilledModal({ reminder, onClose, onRefilled }: Props) {
   if (!reminder) return null;
 
   const openPicker = () => {
-    const current = parseIsoDateLocal(nextDate) ?? new Date();
-    if (Platform.OS === 'android' && DateTimePickerAndroid) {
-      DateTimePickerAndroid.open({
-        value: current,
-        mode: 'date',
-        onChange: (event: any, selected?: Date) => {
-          if (event?.type === 'set' && selected) {
-            setNextDate(formatIsoDateLocal(selected));
-          }
-        },
-      });
-      return;
-    }
-    if (Platform.OS === 'ios' && DateTimePicker) {
-      setShowIosPicker(true);
-    }
+    setCalendarOpen(true);
   };
 
   const confirm = async () => {
@@ -95,37 +68,29 @@ export function MarkRefilledModal({ reminder, onClose, onRefilled }: Props) {
           </Text>
 
           <Text style={styles.label}>Select next refill date</Text>
-          {Platform.OS === 'web' ? (
-            <TextInput
-              testID="mark-refilled-date-input"
-              style={styles.input}
-              value={nextDate}
-              onChangeText={setNextDate}
-              placeholder="YYYY-MM-DD"
-              placeholderTextColor={Colors.textTertiary}
-            />
-          ) : (
-            <TouchableOpacity
-              testID="mark-refilled-date-btn"
-              onPress={openPicker}
-              activeOpacity={0.85}
-              style={styles.dateBtn}
-            >
-              <Text style={styles.dateBtnText}>📅 {formatRefillDateDisplay(nextDate)}</Text>
-              <Text style={styles.dateBtnChange}>Change</Text>
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity
+            testID="mark-refilled-date-btn"
+            onPress={openPicker}
+            activeOpacity={0.85}
+            style={styles.dateBtn}
+            accessibilityRole="button"
+            accessibilityLabel={`Next refill date ${formatRefillDateDisplay(nextDate)}`}
+          >
+            <Text style={styles.dateBtnText}>📅 {formatRefillDateDisplay(nextDate)}</Text>
+            <Text style={styles.dateBtnChange}>Change</Text>
+          </TouchableOpacity>
 
-          {Platform.OS === 'ios' && showIosPicker && DateTimePicker ? (
-            <DateTimePicker
-              value={parseIsoDateLocal(nextDate) ?? new Date()}
-              mode="date"
-              display="spinner"
-              onChange={(_e: any, selected?: Date) => {
-                if (selected) setNextDate(formatIsoDateLocal(selected));
-              }}
-            />
-          ) : null}
+          <CalendarPicker
+            visible={calendarOpen}
+            value={nextDate}
+            title="Next Refill Date"
+            testIDPrefix="mark-refilled-calendar"
+            onCancel={() => setCalendarOpen(false)}
+            onConfirm={(iso) => {
+              setNextDate(iso);
+              setCalendarOpen(false);
+            }}
+          />
 
           <View style={styles.actions}>
             <TouchableOpacity

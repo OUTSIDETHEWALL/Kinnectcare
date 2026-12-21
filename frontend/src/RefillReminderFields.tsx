@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import {
-  View, Text, StyleSheet, TouchableOpacity, Platform, Modal, TextInput, Alert,
+  View, Text, StyleSheet, TouchableOpacity,
 } from 'react-native';
 import { Colors } from './theme';
+import CalendarPicker from './CalendarPicker';
 import {
   REFILL_ADVANCE_OPTIONS,
   DEFAULT_REFILL_REMINDER_DAYS,
@@ -10,26 +11,12 @@ import {
   RefillFormState,
   createInitialRefillState,
   defaultNextRefillDate,
-  formatIsoDateLocal,
   parseIsoDateLocal,
   formatRefillDateDisplay,
 } from './refillUtils';
 
 export { createInitialRefillState };
 export type { RefillFormState };
-
-let DateTimePicker: any = null;
-let DateTimePickerAndroid: any = null;
-if (Platform.OS !== 'web') {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const mod = require('@react-native-community/datetimepicker');
-    DateTimePicker = mod.default || mod;
-    DateTimePickerAndroid = mod.DateTimePickerAndroid;
-  } catch (_e) {
-    DateTimePicker = null;
-  }
-}
 
 type Props = {
   value: RefillFormState;
@@ -38,12 +25,7 @@ type Props = {
 };
 
 export function RefillReminderFields({ value, onChange, testIDPrefix = 'refill' }: Props) {
-  const [iosModalOpen, setIosModalOpen] = useState(false);
-  const [webModalOpen, setWebModalOpen] = useState(false);
-  const [draftDate, setDraftDate] = useState<Date>(
-    () => parseIsoDateLocal(value.nextRefillDate) ?? new Date(),
-  );
-  const [webDraft, setWebDraft] = useState(value.nextRefillDate);
+  const [calendarOpen, setCalendarOpen] = useState(false);
 
   const toggleEnabled = (nextEnabled: boolean) => {
     if (nextEnabled && !value.refillEnabled) {
@@ -63,36 +45,7 @@ export function RefillReminderFields({ value, onChange, testIDPrefix = 'refill' 
   };
 
   const openDatePicker = () => {
-    const current = parseIsoDateLocal(value.nextRefillDate) ?? new Date();
-    if (Platform.OS === 'android' && DateTimePickerAndroid) {
-      DateTimePickerAndroid.open({
-        value: current,
-        mode: 'date',
-        onChange: (event: any, selected?: Date) => {
-          if (event?.type === 'set' && selected) {
-            onChange({ ...value, nextRefillDate: formatIsoDateLocal(selected) });
-          }
-        },
-      });
-      return;
-    }
-    if (Platform.OS === 'ios' && DateTimePicker) {
-      setDraftDate(current);
-      setIosModalOpen(true);
-      return;
-    }
-    setWebDraft(value.nextRefillDate);
-    setWebModalOpen(true);
-  };
-
-  const confirmWebDate = () => {
-    const parsed = parseIsoDateLocal(webDraft);
-    if (!parsed) {
-      Alert.alert('Invalid date', 'Please enter a valid date as YYYY-MM-DD.');
-      return;
-    }
-    onChange({ ...value, nextRefillDate: formatIsoDateLocal(parsed) });
-    setWebModalOpen(false);
+    setCalendarOpen(true);
   };
 
   return (
@@ -174,67 +127,17 @@ export function RefillReminderFields({ value, onChange, testIDPrefix = 'refill' 
         </View>
       ) : null}
 
-      {/* iOS native date picker modal */}
-      {iosModalOpen ? (
-        <Modal visible transparent animationType="slide" onRequestClose={() => setIosModalOpen(false)}>
-          <View style={styles.modalBackdrop}>
-            <View style={styles.modalCard}>
-              <View style={styles.modalHeader}>
-                <TouchableOpacity onPress={() => setIosModalOpen(false)}>
-                  <Text style={styles.modalCancel}>Cancel</Text>
-                </TouchableOpacity>
-                <Text style={styles.modalTitle}>Next Refill Date</Text>
-                <TouchableOpacity
-                  onPress={() => {
-                    onChange({ ...value, nextRefillDate: formatIsoDateLocal(draftDate) });
-                    setIosModalOpen(false);
-                  }}
-                >
-                  <Text style={styles.modalDone}>Done</Text>
-                </TouchableOpacity>
-              </View>
-              {DateTimePicker ? (
-                <DateTimePicker
-                  value={draftDate}
-                  mode="date"
-                  display="spinner"
-                  onChange={(_e: any, selected?: Date) => {
-                    if (selected) setDraftDate(selected);
-                  }}
-                />
-              ) : null}
-            </View>
-          </View>
-        </Modal>
-      ) : null}
-
-      {/* Web / fallback date input modal */}
-      {webModalOpen ? (
-        <Modal visible transparent animationType="fade" onRequestClose={() => setWebModalOpen(false)}>
-          <View style={styles.modalBackdrop}>
-            <View style={styles.modalCard}>
-              <Text style={styles.modalTitle}>Next Refill Date (YYYY-MM-DD)</Text>
-              <TextInput
-                testID={`${testIDPrefix}-date-input`}
-                style={styles.webInput}
-                value={webDraft}
-                onChangeText={setWebDraft}
-                placeholder="YYYY-MM-DD"
-                placeholderTextColor={Colors.textTertiary}
-                autoCapitalize="none"
-              />
-              <View style={styles.webActions}>
-                <TouchableOpacity onPress={() => setWebModalOpen(false)} style={styles.webCancelBtn}>
-                  <Text style={styles.modalCancel}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={confirmWebDate} style={styles.webSaveBtn}>
-                  <Text style={styles.webSaveText}>Save Date</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </View>
-        </Modal>
-      ) : null}
+      <CalendarPicker
+        visible={calendarOpen}
+        value={value.nextRefillDate}
+        title="Next Refill Date"
+        testIDPrefix={`${testIDPrefix}-calendar`}
+        onCancel={() => setCalendarOpen(false)}
+        onConfirm={(iso) => {
+          onChange({ ...value, nextRefillDate: iso });
+          setCalendarOpen(false);
+        }}
+      />
     </View>
   );
 }

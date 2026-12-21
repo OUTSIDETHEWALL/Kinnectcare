@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Platform,
   ScrollView,
   StyleSheet,
   Switch,
@@ -14,21 +13,8 @@ import {
 import { Icon } from './Icon';
 import { Colors } from './theme';
 import { TimePicker12 } from './TimePicker12';
+import CalendarPicker from './CalendarPicker';
 import type { AppointmentCreatePayload } from './api';
-
-let DateTimePicker: any = null;
-let DateTimePickerAndroid: any = null;
-if (Platform.OS !== 'web') {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const mod = require('@react-native-community/datetimepicker');
-    DateTimePicker = mod.default || mod;
-    DateTimePickerAndroid = mod.DateTimePickerAndroid;
-  } catch {
-    DateTimePicker = null;
-    DateTimePickerAndroid = null;
-  }
-}
 
 export const ADVANCE_OPTIONS: Array<{ minutes: number; label: string }> = [
   { minutes: 15, label: '15 min' },
@@ -130,7 +116,7 @@ export function AppointmentForm({ initial, submitLabel, submitting, onSubmit }: 
   const [escalateIfUnacked, setEscalateIfUnacked] = useState(
     initial?.escalate_if_unacked !== undefined ? initial.escalate_if_unacked : false,
   );
-  const [showIosDatePicker, setShowIosDatePicker] = useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(false);
 
   const escalationDelay = initial?.escalation_delay_minutes ?? DEFAULT_ESCALATION_DELAY_MINUTES;
 
@@ -158,21 +144,7 @@ export function AppointmentForm({ initial, submitLabel, submitting, onSubmit }: 
   };
 
   const openDatePicker = () => {
-    const currentDate = parseIsoDateToLocalDate(localDate);
-    if (Platform.OS === 'android' && DateTimePickerAndroid) {
-      DateTimePickerAndroid.open({
-        value: currentDate,
-        mode: 'date',
-        minimumDate: new Date(),
-        onChange: (_ev: any, selected?: Date) => {
-          if (selected) setLocalDate(formatIsoDateLocal(selected));
-        },
-      });
-      return;
-    }
-    if (Platform.OS === 'ios' && DateTimePicker) {
-      setShowIosDatePicker(prev => !prev);
-    }
+    setCalendarOpen(true);
   };
 
   const handlePressSubmit = async () => {
@@ -229,40 +201,30 @@ export function AppointmentForm({ initial, submitLabel, submitting, onSubmit }: 
       />
 
       <Text style={styles.label}>Date *</Text>
-      {Platform.OS === 'web' ? (
-        <TextInput
-          testID="appt-date-input"
-          style={styles.input}
-          value={localDate}
-          onChangeText={setLocalDate}
-          placeholder="YYYY-MM-DD"
-          placeholderTextColor={Colors.textTertiary}
-        />
-      ) : (
-        <TouchableOpacity
-          testID="appt-date-btn"
-          style={styles.pickerBtn}
-          onPress={openDatePicker}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel={`Appointment date ${formatReadableDate(localDate)}`}
-        >
-          <Icon name="calendar-outline" size={20} color={Colors.primary} />
-          <Text style={styles.pickerBtnText}>{formatReadableDate(localDate)}</Text>
-          <Icon name="chevron-forward" size={18} color={Colors.textTertiary} />
-        </TouchableOpacity>
-      )}
-      {Platform.OS === 'ios' && showIosDatePicker && DateTimePicker && (
-        <DateTimePicker
-          value={parseIsoDateToLocalDate(localDate)}
-          mode="date"
-          display="spinner"
-          minimumDate={new Date()}
-          onChange={(_ev: any, selected?: Date) => {
-            if (selected) setLocalDate(formatIsoDateLocal(selected));
-          }}
-        />
-      )}
+      <TouchableOpacity
+        testID="appt-date-btn"
+        style={styles.pickerBtn}
+        onPress={openDatePicker}
+        activeOpacity={0.85}
+        accessibilityRole="button"
+        accessibilityLabel={`Appointment date ${formatReadableDate(localDate)}`}
+      >
+        <Icon name="calendar-outline" size={20} color={Colors.primary} />
+        <Text style={styles.pickerBtnText}>{formatReadableDate(localDate)}</Text>
+        <Icon name="chevron-forward" size={18} color={Colors.textTertiary} />
+      </TouchableOpacity>
+      <CalendarPicker
+        visible={calendarOpen}
+        value={localDate}
+        title="Select Appointment Date"
+        minimumDate={new Date()}
+        testIDPrefix="appt-calendar"
+        onCancel={() => setCalendarOpen(false)}
+        onConfirm={(iso) => {
+          setLocalDate(iso);
+          setCalendarOpen(false);
+        }}
+      />
 
       <Text style={styles.label}>Time *</Text>
       <View style={styles.timePickerWrap}>
