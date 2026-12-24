@@ -239,3 +239,24 @@ async def test_silent_wake_is_data_only_and_matches_the_shipped_phone_handler(db
     await db.users.update_one({"id": "patient"}, {"$set": {"location_sharing_enabled": False}})
     await alerts.request_refresh(db, "m1", "g1", send=send, now=NOW)
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting, live", [(None, None), ("observe", False), ("on", True)])
+async def test_server_starts_worker_only_when_switched_on(db, monkeypatch, setting, live):
+    from test_medication_occurrence_reliability import server
+    if setting is None:
+        monkeypatch.delenv("LOCATION_ALERT_MODE", raising=False)
+    else:
+        monkeypatch.setenv("LOCATION_ALERT_MODE", setting)
+    monkeypatch.setattr(server, "db", db)
+    started = []
+    monkeypatch.setattr(alerts.LocationHealthScheduler, "start", lambda self: started.append(self.live))
+    await server._start_location_health_scheduler()
+    assert started == ([] if live is None else [live])
+
+
+def test_recovery_replaces_the_stale_notification_in_the_tray():
+    from expo_push import _collapse_id
+    stale = _collapse_id({"type": "location_stale", "member_id": "m1"})
+    assert stale == _collapse_id({"type": "location_resumed", "member_id": "m1"}) == "loc_m1"

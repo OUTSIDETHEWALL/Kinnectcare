@@ -98,6 +98,9 @@ def _collapse_id(data: dict) -> Optional[str]:
         return f"sos_{aid}"
     if t == "missed_checkin" and mid:
         return f"miss_{mid}"
+    # The recovery message replaces the stale one for the same member.
+    if t in ("location_stale", "location_resumed") and mid:
+        return f"loc_{mid}"
     return None
 
 

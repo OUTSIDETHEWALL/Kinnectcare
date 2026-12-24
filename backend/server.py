@@ -72,6 +72,7 @@ import med_scheduler
 import checkin_scheduler
 import refill_scheduler
 import appointment_scheduler
+import location_health_alerts
 import appointment_routes
 import geocoding
 
@@ -7731,6 +7732,7 @@ _med_scheduler_ready = False
 _checkin_scheduler: Optional[checkin_scheduler.CheckinScheduler] = None
 _refill_scheduler: Optional[refill_scheduler.RefillScheduler] = None
 _appointment_scheduler: Optional[appointment_scheduler.AppointmentScheduler] = None
+_location_health_scheduler: Optional[location_health_alerts.LocationHealthScheduler] = None
 
 
 @api_router.post("/medications/_tick")
@@ -8143,6 +8145,10 @@ async def _migrate_family_groups():
 @app.on_event("shutdown")
 async def shutdown_db_client():
     global _med_scheduler, _med_scheduler_ready, _RECOVERY_RECEIPT_WORKER, _checkin_scheduler, _refill_scheduler, _appointment_scheduler
+    global _location_health_scheduler
+    if _location_health_scheduler:
+        await _location_health_scheduler.stop()
+        _location_health_scheduler = None
     if _appointment_scheduler:
         await _appointment_scheduler.stop()
         _appointment_scheduler = None
@@ -8219,6 +8225,27 @@ async def _start_appointment_scheduler():
     except Exception as e:
         _appointment_scheduler = None
         logger.warning(f"Appointment reminder scheduler failed to start: {e}")
+
+
+@app.on_event("startup")
+async def _start_location_health_scheduler():
+    """Stale-location alerts. Off unless LOCATION_ALERT_MODE is observe or on."""
+    global _location_health_scheduler
+    _location_health_scheduler = None
+    mode = location_health_alerts.mode()
+    if mode == "off":
+        return
+    try:
+        await location_health_alerts.ensure_indexes(db)
+        _location_health_scheduler = location_health_alerts.LocationHealthScheduler(
+            db, send=send_expo_push_with_tickets, send_refresh=send_expo_push_with_tickets,
+            quiet=_is_in_quiet_hours, live=mode == "on",
+        )
+        _location_health_scheduler.start()
+        logger.info("Location health scheduler started (mode=%s).", mode)
+    except Exception as e:
+        _location_health_scheduler = None
+        logger.warning(f"Location health scheduler failed to start: {e}")
 
 
 @app.on_event("startup")
