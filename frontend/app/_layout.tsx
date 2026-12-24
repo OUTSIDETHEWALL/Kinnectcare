@@ -9,6 +9,8 @@ import { Colors } from '../src/theme';
 import { registerForPushNotifications, setupNotificationsForOS, useNotificationListeners, setAppReadyForDeepLink, refreshPushTokenIfStale, dismissStaleAreYouOkNotifs } from '../src/push';
 import { medicationSelfDueRoute } from '../src/medicationNotificationRoute';
 import { locationAlertRoute } from '../src/locationAlertRoute';
+import { BATTERY_STEPS, shouldPromptForBattery } from '../src/batteryGuidance';
+import { lastTrackingRepairAt, locationOverdue } from '../src/trackingRepair';
 import { isOnboardingDone, markOnboardingDone } from '../src/onboardingStore';
 import { hasPinForUser, isUnlockedNow } from '../src/pinAuth';
 import {
@@ -56,6 +58,13 @@ import { BillingBannerVisibilityProvider } from '../src/BillingBannerVisibilityC
 
 // This is the first executed JS-side checkpoint in the root bundle.
 recordNativeStartupCheckpoint('js_runtime_initialized');
+
+/** Opening the app is when Android allows an overdue tracker to restart. */
+function repairIfOverdue(member: { coordinate_captured_at?: string | null } | null | undefined): void {
+  if (Platform.OS !== 'android'
+    || !locationOverdue(Date.parse(member?.coordinate_captured_at ?? ''))) return;
+  void locationEngine.recoverFromIndependentWake('app-foreground')?.catch(() => {});
+}
 
 function RootNav() {
   const { user, loading } = useAuth();
@@ -1298,7 +1307,10 @@ function RootNav() {
     const subscription = AppState.addEventListener('change', next => {
       const resumed = next === 'active' && previousState !== 'active';
       previousState = next;
-      if (resumed) void reconcile();
+      if (resumed) {
+        void reconcile();
+        repairIfOverdue(memberStore.getMyMember(user.id));
+      }
     });
     return () => {
       disposed = true;
@@ -1483,6 +1495,8 @@ function RootNav() {
         // See useEffect below; fired there so the user has context from
         // onboarding before being asked about a system setting.
         engineBootedForUserIdRef.current = startupKey;
+        // A cold open can inherit "enabled" from a tracker that is not running.
+        repairIfOverdue(me);
         if (Platform.OS !== 'android') {
           unsubscribeToken = subscribeToTokenChanges(tok => {
             if (tok) locationEngine.setAuthToken(tok).catch(() => {});
@@ -1744,14 +1758,15 @@ function RootNav() {
     if (!user || needsOnboarding || needsPermissions || Platform.OS !== 'android') return;
     (async () => {
       try {
-        const already = await AsyncStorage.getItem(BATTERY_OPT_PROMPTED_KEY);
-        if (already) return;
-        await AsyncStorage.setItem(BATTERY_OPT_PROMPTED_KEY, '1');
+        const stored = await AsyncStorage.getItem(BATTERY_OPT_PROMPTED_KEY);
+        const exempt = await locationEngine.checkBatteryOptimization?.() ?? null;
+        if (!shouldPromptForBattery(exempt, stored, await lastTrackingRepairAt())) return;
+        await AsyncStorage.setItem(BATTERY_OPT_PROMPTED_KEY, String(Date.now()));
         // Brief delay so the dashboard finishes painting before the Alert appears.
         await new Promise<void>((r) => setTimeout(r, 2000));
         Alert.alert(
           'Keep monitoring reliable',
-          'To provide reliable location and battery monitoring, Android may need to allow Kinnship to run without battery optimization.\n\nTap "Open Settings," find Kinnship under Battery, and select "Unrestricted" or "Don\'t optimize."',
+          BATTERY_STEPS,
           [
             { text: 'Not now', style: 'cancel' },
             { text: 'Open Settings', onPress: () => Linking.openSettings() },

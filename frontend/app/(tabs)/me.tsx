@@ -32,6 +32,7 @@ import * as Updates from 'expo-updates';
 import * as Clipboard from 'expo-clipboard';
 import { Icon } from '../../src/Icon';
 import { Colors } from '../../src/theme';
+import { BatteryOptimizationCard } from '../../src/BatteryOptimizationCard';
 import { useAuth } from '../../src/AuthContext';
 import { api, getBillingStatus, BillingStatus } from '../../src/api';
 import { courtesyAccessDisplay, unpaidPlanDisplay } from '../../src/tierBilling';
@@ -1129,6 +1130,8 @@ export default function MeScreen() {
         removeClippedSubviews={false}
       >
         <Text style={styles.title}>Me</Text>
+
+        <BatteryOptimizationCard />
 
         {/* Account — editable */}
         <SectionLabel>Account</SectionLabel>
