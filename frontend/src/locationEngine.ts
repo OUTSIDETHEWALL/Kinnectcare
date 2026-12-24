@@ -80,6 +80,7 @@ import {
   BACKGROUND_PERMISSION_RATIONALE,
   getVerifiedConsentGeneration,
 } from './androidTrackingRecovery';
+import { startClearingStuckStart } from './trackingRepair';
 import type { AuthorizedBatteryTransport, RevocationReason } from './androidTrackingRecovery';
 import { fenceNativeSdk, interruptNativeTracking } from './androidNativeShutdown';
 import { recordTrackingEvidence, observeTrackingMovement,
@@ -2037,7 +2038,9 @@ async function startConfiguredEngine(cfg: LocationEngineConfig, generation: numb
   // ----- start() — the actual tracking subscription -----
   try {
     if (await stopIfObsolete()) return 'failed';
-    const state = await lib.start();
+    const state = Platform.OS === 'android'
+      ? await startClearingStuckStart(lib, async () => !await stopIfObsolete())
+      : await lib.start();
     if (await stopIfObsolete()) return 'failed';
     if (Platform.OS === 'android' && state?.enabled === true && startAuthority
       && startAuthority.owner === `${cfg.ownerUserId}:${cfg.memberId}`) armNativeMotionRecovery(startAuthority);
@@ -2245,6 +2248,12 @@ export function recoverFromIndependentWake(
           }
         },
         diagnostic,
+        // Open app, high-priority recovery push, or a battery-exempt app.
+        async () => {
+          if (AppState.currentState === 'active' || trigger === 'silent-refresh-push') return true;
+          try { return await lib.deviceSettings.isIgnoringBatteryOptimizations() === true; }
+          catch { return false; }
+        },
       );
       await logEvent('independent_tracking_recovery', { trigger, result });
       recordEvidence('gps', 'authorization_result', evidenceWakeId, {

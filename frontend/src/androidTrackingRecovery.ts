@@ -13,6 +13,7 @@ import { initialOwnershipReads, ownershipSession, ownershipSessionCurrent } from
 import { deepStage, diagnosticId } from './deepAsyncTrace';
 import { timerBegin, timerEnd, timerCallback } from './schedulingTrace';
 import { admitOwnershipHttp } from './ownershipAdmission';
+import { claimTrackingRepair, locationOverdue, startClearingStuckStart } from './trackingRepair';
 
 export type AuthorizationVerdict = {
   state: 'AUTHORIZED' | 'UNKNOWN' | 'REVOKED';
@@ -593,6 +594,8 @@ export async function recoverUnexpectedlyDisabledTracking(
   onAuthorizedBattery?: (transport: AuthorizedBatteryTransport) => void,
   registerRuntime?: () => Promise<void>,
   origin?: RequestOrigin,
+  /** True only when Android currently allows a service start from here. */
+  mayRestart?: () => Promise<boolean>,
 ): Promise<string> {
   let expectedEpoch = trackingIntentEpoch();
   let expectedAuthority = readTrackingAuthority();
@@ -712,6 +715,9 @@ export async function recoverUnexpectedlyDisabledTracking(
     if (preferences?.location_sharing_enabled !== true && preferences?.location_sharing_enabled !== false) {
       return 'ownership_unavailable';
     }
+    try {
+      observeAcceptedTrackingLocation(members.find(m => m.id === memberId), `${user.id}:${memberId}`, expectedEpoch);
+    } catch { /* unavailable evidence is not ownership withdrawal */ }
     verifiedOwner = {
       token, nonce: expectedNonce, memberId, ownerUserId: user.id,
       sharing: preferences?.location_sharing_enabled === true, at: Date.now(),
@@ -758,7 +764,10 @@ export async function recoverUnexpectedlyDisabledTracking(
     if (!await current()) return 'obsolete_owner';
     await sdk.setConfig({ extras: { ...sdkState.extras, consent_generation: verification.consentGeneration } });
   }
-  if (sdkState.enabled === true && sdkState.url === locationUrl
+  // Ownership reads refresh the last server-accepted capture time.
+  const repair = !needsStart && locationOverdue(readTrackingAuthority()?.capturedAt, now)
+    && !!mayRestart && await mayRestart() && await claimTrackingRepair(now);
+  if (!repair && sdkState.enabled === true && sdkState.url === locationUrl
     && sdkState.authorization?.accessToken === token) return 'already_enabled';
   if (!await current()) return 'obsolete_owner';
   if (needsStart) await AsyncStorage.setItem(ATTEMPT_KEY, String(now));
@@ -778,7 +787,15 @@ export async function recoverUnexpectedlyDisabledTracking(
       'recovery_late_permission_withdrawal')) return 'obsolete_owner';
     return 'permission_denied';
   }
-  const state = needsStart ? await sdk.start() : await sdk.getState();
+  if (repair) {
+    recordTrackingEvidence('stop_requested', { caller: 'overdue_location_repair', reason: 'location_overdue' });
+    await AsyncStorage.setItem(ATTEMPT_KEY, String(now));
+    // If anything below fails, the SDK is left disabled and a later wake starts it.
+    await sdk.stop();
+    if (!await current()) return 'obsolete_owner';
+  }
+  const starting = needsStart || repair;
+  const state = starting ? await startClearingStuckStart(sdk, current) : await sdk.getState();
   const finalPermissions = await readPermissionSnapshot({ includeNotifications: false });
   if (!await current()) {
     // A start can complete after a confirmed shutdown. Never do this for an
@@ -797,5 +814,5 @@ export async function recoverUnexpectedlyDisabledTracking(
       'recovery_final_permission_withdrawal')) return 'obsolete_owner';
     return 'late_start_stopped';
   }
-  return state.enabled === true ? needsStart ? 'restarted' : 'already_enabled' : 'start_not_enabled';
+  return state.enabled === true ? starting ? 'restarted' : 'already_enabled' : 'start_not_enabled';
 }

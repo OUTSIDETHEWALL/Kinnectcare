@@ -521,6 +521,31 @@ describe('owned Android cold tracking recovery', () => {
     expect(sdk.start).not.toHaveBeenCalled();
     expect(sdk.stop).toHaveBeenCalled();
   });
+  const fiftyMinutesAgo = () => {
+    members[0] = { ...members[0], coordinate_captured_at: new Date(Date.now() - 50 * 60_000).toISOString() } as any;
+  };
+  const repairWhen = (allowed: boolean) => recovery.recoverUnexpectedlyDisabledTracking(
+    sdk, () => true, undefined, undefined, undefined, async () => allowed);
+
+  it('restarts an "enabled" tracker with no accepted fix, once, when Android allows it', async () => {
+    enabled = true;
+    fiftyMinutesAgo();
+    expect(await repairWhen(false)).toBe('already_enabled');
+    expect(sdk.stop).not.toHaveBeenCalled();
+    expect(await repairWhen(true)).toBe('restarted');
+    expect(await repairWhen(true)).toBe('already_enabled');
+    expect(sdk.stop).toHaveBeenCalledTimes(1);
+    expect(sdk.start).toHaveBeenCalledTimes(1);
+    expect(sdk.stop.mock.invocationCallOrder[0]).toBeLessThan(sdk.start.mock.invocationCallOrder[0]);
+  });
+
+  it('leaves an "enabled" tracker alone while its fix is recent', async () => {
+    enabled = true;
+    members[0] = { ...members[0], coordinate_captured_at: new Date(Date.now() - 10 * 60_000).toISOString() } as any;
+    expect(await repairWhen(true)).toBe('already_enabled');
+    expect(sdk.stop).not.toHaveBeenCalled();
+  });
+
   it('caps repeated failed starts without a retry loop', async () => {
     sdk.start.mockResolvedValue({ enabled: false });
     expect(await run()).toBe('start_not_enabled');
