@@ -154,7 +154,16 @@ async def _work_rows(tx, uid, gid, self_ids):
             raise HTTPException(409, "Review welfare requests from another family before account deletion.")
         if row.get("response_notification_status") == "sending" or row.get("status") == "responding":
             raise HTTPException(409, "A welfare response is being completed; retry deletion shortly.")
-    return {"checkin_deliveries": deliveries, "checkin_requests": requests}
+    location_sends = await _rows(tx.location_alert_deliveries, {"$or": [
+        {"user_id": uid}, {"member_id": {"$in": self_ids}},
+    ]})
+    if any(row.get("state") == "sending" for row in location_sends):
+        raise HTTPException(409, "A location notification is being sent; retry deletion shortly.")
+    incidents = await _rows(tx.location_alert_incidents, {"$or": [
+        {"subject_user_id": uid}, {"member_id": {"$in": self_ids}},
+    ]})
+    return {"checkin_deliveries": deliveries, "checkin_requests": requests,
+            "location_alert_deliveries": location_sends, "location_alert_incidents": incidents}
 
 
 async def _private_rows(tx, uid, self_ids):

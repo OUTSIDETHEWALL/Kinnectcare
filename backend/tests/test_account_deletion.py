@@ -38,7 +38,7 @@ async def test_care_heavy_account_deletes_complete_owned_scope_without_other_per
     for name in ("med_notifications", "medication_occurrences", "checkin_requests",
                  "checkin_deliveries", "location_history", "location_ingest_log",
                  "recovery_push_evidence", "family_members", "otp_codes", "email_links",
-                 "deletion_deliveries"):
+                 "deletion_deliveries", "location_alert_incidents", "location_alert_deliveries"):
         assert await s.db[name].count_documents({}) == 0, name
     identity = await s.db.email_link_identities.find_one({})
     assert identity == {"_id": cleanup.hashlib.sha256(b"invitee@example.com").hexdigest(),

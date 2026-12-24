@@ -136,6 +136,14 @@ async def seed_care(s):
     await db.recovery_push_evidence.insert_one({
         "request_id": "synthetic-refresh", "member_id": "self", "target_user_id": "invitee",
     })
+    await db.location_alert_incidents.insert_one({
+        "_id": "synthetic-location-incident", "member_id": "self", "family_group_id": "solo",
+        "subject_user_id": "invitee", "state": "open",
+    })
+    await db.location_alert_deliveries.insert_one({
+        "_id": "synthetic-location-delivery", "member_id": "self", "family_group_id": "solo",
+        "user_id": "invitee", "state": "pending", "retry_at": now,
+    })
     await db.family_members.insert_one({"id": "self", "user_id": "invitee"})
     await db.otp_codes.insert_one({"email": "invitee@example.com", "code_hash": "synthetic"})
     await db.email_links.insert_one({
