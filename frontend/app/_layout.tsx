@@ -8,6 +8,7 @@ import * as Updates from 'expo-updates';
 import { Colors } from '../src/theme';
 import { registerForPushNotifications, setupNotificationsForOS, useNotificationListeners, setAppReadyForDeepLink, refreshPushTokenIfStale, dismissStaleAreYouOkNotifs } from '../src/push';
 import { medicationSelfDueRoute } from '../src/medicationNotificationRoute';
+import { locationAlertRoute } from '../src/locationAlertRoute';
 import { isOnboardingDone, markOnboardingDone } from '../src/onboardingStore';
 import { hasPinForUser, isUnlockedNow } from '../src/pinAuth';
 import {
@@ -564,6 +565,12 @@ function RootNav() {
       } catch (_e) {
         router.replace('/(tabs)/alerts');
       }
+      return;
+    }
+    const locationRoute = locationAlertRoute(data);
+    if (locationRoute) {
+      __logRoute(locationRoute);
+      router.replace(locationRoute as any);
       return;
     }
     if (t === 'medication_refill') {
