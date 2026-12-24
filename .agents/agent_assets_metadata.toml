@@ -288,3 +288,17 @@ mtime_ms = 1798077208314
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:8ec7b323-74a1-4e9d-94a2-ddc404bedebd/34c45562-835e-41b8-af3d-87410309e5b3/b5908152-3133-4514-a183-905f9d5119bc"
 storage_version_token = "1798077212594048"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "35q0hDDsTya1PpdnqFfU9"
+uri = "file://generated-artifacts/phase-1-completion-report.md"
+type = "text"
+title = "Phase 1 Completion Report"
+description = "Behavior, commits, test results, rollout steps and rollback instructions. Nothing pushed."
+logical_id = "0a495242-13f5-4944-8649-0c215c4027fa"
+content_hash = "sha256:aa6f75f646e849235dc858e378da3d1697a5691d798942fc6da761ac9b5193ee"
+size = 4926
+mtime_ms = 1798078838477
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:8ec7b323-74a1-4e9d-94a2-ddc404bedebd/0a495242-13f5-4944-8649-0c215c4027fa/c95d8213-90e2-495e-a1e4-9082b55952e7"
+storage_version_token = "1798078840676708"
+content_type = "text/markdown"
