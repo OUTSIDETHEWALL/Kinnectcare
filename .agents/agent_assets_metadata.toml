@@ -302,3 +302,17 @@ mtime_ms = 1798078838477
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:8ec7b323-74a1-4e9d-94a2-ddc404bedebd/0a495242-13f5-4944-8649-0c215c4027fa/c95d8213-90e2-495e-a1e4-9082b55952e7"
 storage_version_token = "1798078840676708"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "NUL-0WAf0F3rnN5fPN6EI"
+uri = "file://generated-artifacts/phase-1-deployment-verification.md"
+type = "text"
+title = "Phase 1 Deployment Verification"
+description = "Production checks, new commit and deployment record, limits and rollback."
+logical_id = "270d927b-979e-4af7-939c-acdc86f960f1"
+content_hash = "sha256:86d6af57785433026c7b237e5b52661d86e69203d2ab2c94c41fe0ba450de903"
+size = 3549
+mtime_ms = 1798080965733
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:8ec7b323-74a1-4e9d-94a2-ddc404bedebd/270d927b-979e-4af7-939c-acdc86f960f1/d06e3c8b-1f78-48fb-8048-4313d3b4bc93"
+storage_version_token = "1798080967547204"
+content_type = "text/markdown"
