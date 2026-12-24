@@ -260,3 +260,17 @@ mtime_ms = 1792972184722
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:8ec7b323-74a1-4e9d-94a2-ddc404bedebd/e1cb64cb-d0c8-4519-900c-2433060f951f/546529d2-eaed-46a2-94ef-091a7ef02693"
 storage_version_token = "1792972194473321"
 content_type = "text/html"
+
+[[outputs]]
+id = "RNniT95JruYb3Jr6Q0v8P"
+uri = "file://generated-artifacts/android-gps-recovery-remediation-plan.md"
+type = "text"
+title = "Android GPS Recovery Remediation Plan"
+description = "Root causes with confidence, Leonidas audit, phased design, files, testing, rollback and estimates. For review; nothing implemented."
+logical_id = "6f0ddb9d-2ed5-444f-8637-2322af4d343b"
+content_hash = "sha256:74cda4d80f3f4b3941faf679021a77989c57cfef95e1c79f24b9392a9e64ee31"
+size = 15444
+mtime_ms = 1798076803537
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:8ec7b323-74a1-4e9d-94a2-ddc404bedebd/6f0ddb9d-2ed5-444f-8637-2322af4d343b/3595d4b8-329b-45da-ab02-c616bb571a6f"
+storage_version_token = "1798076809981804"
+content_type = "text/markdown"
