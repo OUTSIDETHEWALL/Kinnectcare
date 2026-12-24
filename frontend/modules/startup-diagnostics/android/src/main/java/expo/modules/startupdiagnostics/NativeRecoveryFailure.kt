@@ -5,6 +5,7 @@ object NativeRecoveryFailure {
   fun category(error: String?): String {
     val text = error?.take(2048)?.lowercase() ?: return "missing_error"
     return when {
+      "previous start" in text -> "start_pending"
       "already" in text && ("start" in text || "enabled" in text) -> "already_enabled"
       "foregroundservicestartnotallowed" in text ||
         "startforegroundservice" in text && "not allowed" in text ||

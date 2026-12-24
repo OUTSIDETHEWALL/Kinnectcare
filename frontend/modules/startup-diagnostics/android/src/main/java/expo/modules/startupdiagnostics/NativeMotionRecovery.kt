@@ -244,25 +244,45 @@ object NativeMotionRecovery {
       command {
         val instance = BackgroundGeolocation.getInstance(c)
         sdk = instance
+        // One stop, then continue. A failed stop must not prevent the start.
+        fun stopThen(next: () -> Unit) {
+          trace("restart_stop_requested")
+          instance.stop(object : TSCallback {
+            override fun onSuccess() = command { next() }
+            override fun onFailure(error: String?) = command { trace("restart_stop_failed", error); next() }
+          })
+        }
+        fun start(mayClearPendingStart: Boolean) {
+          trace("start_requested")
+          instance.start(object : TSCallback {
+            override fun onSuccess() = command {
+              trace("start_succeeded")
+              if (!moving) settle("boot_start_requested")
+              else {
+                trace("change_pace_requested")
+                instance.changePace(true, object : TSCallback {
+                  override fun onSuccess() = settle("movement_requested")
+                  override fun onFailure(error: String?) = settle("movement_failed", error)
+                })
+              }
+            }
+            override fun onFailure(error: String?) {
+              if (mayClearPendingStart && NativeRecoveryFailure.category(error) == "start_pending") {
+                command { trace("start_pending_failed", error); stopThen { start(false) } }
+              } else settle("start_failed", error)
+            }
+          })
+        }
         trace("ready_requested")
         instance.ready(object : TSCallback {
           override fun onSuccess() = command {
             trace("ready_succeeded")
-            trace("start_requested")
-            instance.start(object : TSCallback {
-              override fun onSuccess() = command {
-                trace("start_succeeded")
-                if (!moving) settle("boot_start_requested")
-                else {
-                  trace("change_pace_requested")
-                  instance.changePace(true, object : TSCallback {
-                    override fun onSuccess() = settle("movement_requested")
-                    override fun onFailure(error: String?) = settle("movement_failed", error)
-                  })
-                }
-              }
-              override fun onFailure(error: String?) = settle("start_failed", error)
-            })
+            val now = System.currentTimeMillis()
+            if (NativeMotionPolicy.needsRestart(boot, snapshot(c).optLong("capturedAt", 0),
+                prefs(c).getLong("lastRestartAt", 0), now)) {
+              prefs(c).edit().putLong("lastRestartAt", now).apply()
+              stopThen { start(true) }
+            } else start(true)
           }
           override fun onFailure(error: String?) = settle("ready_failed", error)
         })

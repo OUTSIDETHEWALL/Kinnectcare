@@ -15,6 +15,14 @@ fun main() {
   check(!allowed(boundGen = 7))
   check(!allowed(permissions = false))
   check(!allowed(gen = -1))
+  val wall = 1_800_000_000_000L
+  val minute = 60_000L
+  check(Policy.needsRestart(true, 0, wall, wall))
+  check(Policy.needsRestart(false, wall - 45 * minute, 0, wall))
+  check(!Policy.needsRestart(false, wall - 44 * minute, 0, wall))
+  check(!Policy.needsRestart(false, 0, 0, wall))
+  check(!Policy.needsRestart(false, wall - 60 * minute, wall - 14 * minute, wall))
+  check(Policy.needsRestart(false, wall - 60 * minute, wall + minute, wall))
   val now = 10_000_000_000_000L
   check(Policy.freshTransition(now - 1, 0, now))
   check(!Policy.freshTransition(now + 1, 0, now))

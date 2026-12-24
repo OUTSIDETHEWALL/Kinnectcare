@@ -8,6 +8,7 @@ fun main() {
   check(Failure.category("SecurityException") == "permission_denied")
   check(Failure.category("Location permission denied") == "permission_denied")
   check(Failure.category("Timed out") == "timeout")
+  check(Failure.category("Waiting for previous start action to complete") == "start_pending")
   check(Failure.category("Invalid license") == "license_error")
   check(Failure.category("SDK not ready") == "configuration_error")
   check(Failure.category(null) == "missing_error")
