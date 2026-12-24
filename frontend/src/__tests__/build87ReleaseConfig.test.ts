@@ -25,16 +25,16 @@ function identity(selector: string) {
   `], { cwd: root, env, encoding: 'utf8' }));
 }
 
-describe('Build 86 production release configuration', () => {
-  it('selects versionCode 86 and the isolated Android 86 runtime', () => {
-    expect(production.env.KINNSHIP_DIAGNOSTIC_BUILD).toBe('86');
-    const previous = identity('85');
+describe('Build 87 production release configuration', () => {
+  it('selects versionCode 87 and the isolated Android 87 runtime', () => {
+    expect(production.env.KINNSHIP_DIAGNOSTIC_BUILD).toBe('87');
+    const previous = identity('86');
     const next = identity(production.env.KINNSHIP_DIAGNOSTIC_BUILD);
     expect(previous).toMatchObject({
       package: 'app.kinnship.client', version: '1.3.1',
-      code: 85, runtime: '1.3.1-diagnostic85',
+      code: 86, runtime: '1.3.1-diagnostic86',
     });
-    expect(next).toEqual({ ...previous, code: 86, runtime: '1.3.1-diagnostic86' });
+    expect(next).toEqual({ ...previous, code: 87, runtime: '1.3.1-diagnostic87' });
     expect(next.runtime).not.toBe(previous.runtime);
   });
 
