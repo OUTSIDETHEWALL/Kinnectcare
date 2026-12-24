@@ -316,3 +316,17 @@ mtime_ms = 1798080965733
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:8ec7b323-74a1-4e9d-94a2-ddc404bedebd/270d927b-979e-4af7-939c-acdc86f960f1/d06e3c8b-1f78-48fb-8048-4313d3b4bc93"
 storage_version_token = "1798080967547204"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "KxgiRk4IyIA1QNurp6iJa"
+uri = "file://generated-artifacts/phase-2-3-completion-report.md"
+type = "text"
+title = "Phase 2 and 3 Completion Report"
+description = "GPS repair changes, test results, limits, release steps and rollback. Nothing pushed or built."
+logical_id = "8079b97e-2766-492f-b3eb-ce99a6898562"
+content_hash = "sha256:23f52aafa6af0cf6187cf96af746169fe365191db9dd8c3c387856625b4f151b"
+size = 3501
+mtime_ms = 1798081826317
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:8ec7b323-74a1-4e9d-94a2-ddc404bedebd/8079b97e-2766-492f-b3eb-ce99a6898562/d171cf6a-8b6e-4986-b68b-5acbd453c4ec"
+storage_version_token = "1798081828430515"
+content_type = "text/markdown"
